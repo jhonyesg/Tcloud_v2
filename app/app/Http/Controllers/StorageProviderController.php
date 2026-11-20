@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Controllers\Concerns\RunsBackgroundCommands;
 use App\Models\User;
 use App\Models\StorageProvider;
 use App\Models\SystemSetting;
@@ -12,6 +13,8 @@ use Illuminate\Support\Facades\Storage;
 
 class StorageProviderController extends Controller
 {
+    use RunsBackgroundCommands;
+
     public function index(Request $request)
     {
         if ($request->ajax()) {
@@ -104,8 +107,11 @@ class StorageProviderController extends Controller
         Cache::forget('admin:storages:index');
 
         // Un storage nuevo cambia las raices del catalogo de medios (que
-        // raices hay, que carpetas quedan huerfanas).
-        app(\App\Services\MisArchivos\MedioCatalogService::class)->forgetRoots();
+        // raices hay, que carpetas quedan huerfanas). El escaneo toca el
+        // disco y dos contenedores estan en NFS hard, donde un scandir()
+        // ESPERA: se refresca en BACKGROUND y la pantalla sigue sirviendo
+        // el escaneo cacheado (completo, aunque un instante viejo).
+        $this->execBackground('medios:refresh-roots', 'medios-roots');
 
         return response()->json(array_merge($storage->toArray(), ['hierarchy' => $hierarchy]), 201);
     }
@@ -186,8 +192,8 @@ class StorageProviderController extends Controller
         Cache::forget('admin:storages:index');
 
         // Renombrar, mover o habilitar un storage cambia las raices del
-        // catalogo de medios.
-        app(\App\Services\MisArchivos\MedioCatalogService::class)->forgetRoots();
+        // catalogo de medios: refresco en background (ver store()).
+        $this->execBackground('medios:refresh-roots', 'medios-roots');
 
         return response()->json(array_merge($storage->fresh()->toArray(), ['hierarchy' => $hierarchy]));
     }
@@ -241,8 +247,9 @@ class StorageProviderController extends Controller
         // Change 2026-09-13-perf-audit-and-improve: borrado invalida el cache del listado.
         Cache::forget('admin:storages:index');
 
-        // Borrar un storage cambia las raices del catalogo de medios.
-        app(\App\Services\MisArchivos\MedioCatalogService::class)->forgetRoots();
+        // Borrar un storage cambia las raices del catalogo de medios:
+        // refresco en background (ver store()).
+        $this->execBackground('medios:refresh-roots', 'medios-roots');
         return response()->json(['message' => 'Storage deleted']);
     }
 

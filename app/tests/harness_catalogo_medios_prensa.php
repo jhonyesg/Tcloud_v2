@@ -516,7 +516,18 @@ try {
     // El escaneo de las raíces queda cacheado: sin invalidarlo, la cache
     // guardaría las raíces del harness (con storages que ya no existen)
     // hasta que expirara el TTL.
+    //
+    // Y no basta con olvidarla: si la cache queda VACÍA, la siguiente
+    // visita a la pantalla paga el escaneo completo en el request —y en
+    // los contenedores que están en NFS hard, eso son segundos. Se
+    // recalcula para dejarla caliente y correcta.
     Cache::forget('medios:roots:scan');
+
+    try {
+        app(MedioCatalogService::class)->refreshRoots();
+    } catch (\Throwable $e) {
+        echo '  (el refresco de la cache falló: ' . $e->getMessage() . ")\n";
+    }
 
     if (is_dir($base)) {
         $rm = function (string $dir) use (&$rm) {
