@@ -1,15 +1,15 @@
 @extends('layouts.app')
 
-@section('title', 'Medios de TV y Radio - Tcloud')
+@section('title', 'Catálogo de medios - Tcloud')
 
 @section('content')
 <div class="p-6" x-data="mediosAdmin()" x-init="init()">
 
     <div class="mb-6 flex items-center justify-between flex-wrap gap-3">
         <div>
-            <h1 class="text-2xl font-bold text-slate-800">Medios de TV y Radio</h1>
+            <h1 class="text-2xl font-bold text-slate-800">Catálogo de medios</h1>
             <p class="text-slate-500 mt-0.5">
-                Catálogo de canales que el cliente puede pedir en el módulo de Solicitud Puntual.
+                Fuentes de emisión de la plataforma: televisión, radio y prensa.
                 <span class="text-slate-400" x-text="totalMedios + ' declarados'"></span>
             </p>
         </div>
@@ -17,12 +17,6 @@
             <input type="search" x-model="search" @input.debounce.400ms="reload()"
                    placeholder="Buscar medio, región o ruta…"
                    class="w-64 px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
-            <select x-model="kind" @change="reload()"
-                    class="px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
-                <option value="">Todos los tipos</option>
-                <option value="tv">TV</option>
-                <option value="radio">Radio</option>
-            </select>
         </div>
     </div>
 
@@ -33,45 +27,113 @@
         <span x-text="toast?.msg"></span>
     </div>
 
-    <!-- Contenedores: los que tienen sub-canales por declarar -->
+    <!-- Familias: el selector de tipo, como botones -->
     <div class="mb-6">
-        <h2 class="text-sm font-semibold text-slate-500 uppercase tracking-wider mb-3">Contenedores por remapear</h2>
+        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <button type="button" @click="setKind('')"
+                    class="text-left rounded-xl border px-4 py-3 transition-colors"
+                    :class="kind === '' ? 'border-brand-500 bg-brand-50' : 'border-slate-200 bg-white hover:border-slate-300'">
+                <div class="flex items-center gap-2">
+                    <i class="fas fa-layer-group text-slate-400"></i>
+                    <span class="font-semibold text-slate-800">Todas</span>
+                </div>
+                <p class="text-xs text-slate-500 mt-1">
+                    <span x-text="totalMedios"></span> medios · <span x-text="roots.length"></span> raíces
+                </p>
+            </button>
+
+            <template x-for="f in families" :key="f.kind">
+                <button type="button" @click="setKind(f.kind)"
+                        class="text-left rounded-xl border px-4 py-3 transition-colors"
+                        :class="kind === f.kind ? 'border-brand-500 bg-brand-50' : 'border-slate-200 bg-white hover:border-slate-300'">
+                    <div class="flex items-center gap-2">
+                        <i class="fas" :class="f.kind === 'tv' ? 'fa-tv text-blue-500' : (f.kind === 'radio' ? 'fa-radio text-purple-500' : 'fa-newspaper text-amber-500')"></i>
+                        <span class="font-semibold text-slate-800" x-text="f.label"></span>
+                    </div>
+                    <p class="text-xs text-slate-500 mt-1">
+                        <span x-text="f.medios"></span> medios · <span x-text="f.raices"></span> raíces
+                        <span x-show="f.pendientes > 0" class="text-amber-600 font-medium">
+                            · <span x-text="f.pendientes"></span> pendientes
+                        </span>
+                    </p>
+                </button>
+            </template>
+        </div>
+    </div>
+
+    <!-- Raíces por mapear -->
+    <div class="mb-6">
+        <h2 class="text-sm font-semibold text-slate-500 uppercase tracking-wider mb-3">Raíces por mapear</h2>
 
         <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            <template x-for="c in containers" :key="c.id">
+            <template x-for="r in visibleRoots" :key="r.clave">
                 <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
-                            <p class="font-semibold text-slate-800 truncate" x-text="c.name"></p>
-                            <p class="text-xs text-slate-400 truncate mt-0.5" :title="c.base_path" x-text="c.base_path"></p>
+                            <p class="font-semibold text-slate-800 truncate" x-text="r.nombre"></p>
+                            <p class="text-xs text-slate-400 truncate mt-0.5" :title="r.base_path" x-text="r.base_path"></p>
                         </div>
                         <span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-semibold"
-                              :class="c.pendientes > 0 ? 'bg-amber-100 text-amber-700' : 'bg-green-100 text-green-700'"
-                              x-text="c.pendientes > 0 ? c.pendientes + ' pendientes' : 'al dia'"></span>
+                              :class="r.pendientes > 0 ? 'bg-amber-100 text-amber-700' : 'bg-green-100 text-green-700'"
+                              x-text="r.pendientes > 0 ? r.pendientes + ' pendientes' : 'al dia'"></span>
                     </div>
-                    <div class="mt-3 flex items-center justify-between">
+
+                    <div class="mt-2 flex items-center gap-2 flex-wrap">
+                        <template x-for="t in r.tipos" :key="t">
+                            <span class="px-2 py-0.5 rounded-full text-xs font-semibold"
+                                  :class="t === 'tv' ? 'bg-blue-100 text-blue-700' : (t === 'radio' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-700')"
+                                  x-text="t.toUpperCase()"></span>
+                        </template>
                         <span class="text-xs text-slate-500">
-                            <span x-text="c.detectados"></span> canales detectados
+                            <span x-text="r.detectados"></span> medios detectados
                         </span>
-                        <button @click="openDetect(c)"
-                                :disabled="c.pendientes === 0"
+                    </div>
+
+                    <!-- Canales con material pero sin storage -->
+                    <div x-show="r.huerfanos.length > 0" class="mt-3 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2">
+                        <p class="text-xs font-semibold text-amber-800">
+                            <i class="fas fa-triangle-exclamation mr-1"></i>
+                            <span x-text="r.huerfanos.length"></span> sin storage: no se pueden declarar
+                        </p>
+                        <ul class="mt-1 space-y-0.5">
+                            <template x-for="h in r.huerfanos" :key="h.path">
+                                <li class="text-xs text-amber-700 font-mono truncate" :title="h.path" x-text="h.nombre"></li>
+                            </template>
+                        </ul>
+                        <p class="text-xs text-amber-700 mt-1">
+                            Requieren un storage propio: dales de alta en <a href="/admin/storages" class="underline">Administración → Storages</a>.
+                        </p>
+                    </div>
+
+                    <div class="mt-3 flex items-center justify-between">
+                        <span class="text-xs text-slate-400" x-text="r.origen === 'contenedor' ? 'contenedor' : 'raíz derivada'"></span>
+                        <button x-show="r.storage_id" @click="openDetect(r)"
+                                :disabled="r.pendientes === 0"
                                 class="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-xs font-medium transition-colors">
                             Remapear
+                        </button>
+                        <button x-show="!r.storage_id" @click="declarePending(r)"
+                                :disabled="r.pendientes === 0 || declaring"
+                                class="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-xs font-medium transition-colors">
+                            <span x-text="declaring ? 'Declarando…' : 'Declarar pendientes'"></span>
                         </button>
                     </div>
                 </div>
             </template>
         </div>
 
-        <p x-show="containers.length === 0" class="text-sm text-slate-400">
-            No hay contenedores con layout agrupado.
+        <p x-show="visibleRoots.length === 0" class="text-sm text-slate-400">
+            No hay raíces de esa familia.
         </p>
     </div>
 
     <!-- Medios declarados -->
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-            <h2 class="font-semibold text-slate-800">Medios declarados</h2>
+            <h2 class="font-semibold text-slate-800">
+                Medios declarados
+                <span class="font-normal text-slate-400" x-show="kind" x-text="'— ' + (families.find(f => f.kind === kind)?.label ?? '')"></span>
+            </h2>
             <span class="text-xs text-slate-500" x-text="medios.length + ' en la vista'"></span>
         </div>
 
@@ -95,7 +157,7 @@
                             <td class="px-4 py-2 text-slate-600" x-text="m.region || '—'"></td>
                             <td class="px-4 py-2">
                                 <span class="px-2 py-0.5 rounded-full text-xs font-semibold"
-                                      :class="m.media_kind === 'tv' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'"
+                                      :class="m.media_kind === 'tv' ? 'bg-blue-100 text-blue-700' : (m.media_kind === 'radio' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-700')"
                                       x-text="m.media_kind.toUpperCase()"></span>
                             </td>
                             <td class="px-4 py-2 text-slate-600" x-text="m.storage?.name || '—'"></td>
@@ -132,7 +194,7 @@
             <div class="px-6 py-4 border-b border-slate-200 flex items-start justify-between">
                 <div>
                     <h3 class="text-lg font-bold text-slate-800">Remapear sub-canales</h3>
-                    <p class="text-sm text-slate-500 mt-0.5" x-text="detectTarget ? detectTarget.name : ''"></p>
+                    <p class="text-sm text-slate-500 mt-0.5" x-text="detectTarget ? detectTarget.nombre : ''"></p>
                 </div>
                 <button @click="detectOpen = false" class="text-slate-400 hover:text-slate-600">
                     <i class="fas fa-xmark"></i>
@@ -168,7 +230,7 @@
                                 <td class="px-2 py-1.5 text-slate-600" x-text="p.region || '—'"></td>
                                 <td class="px-2 py-1.5">
                                     <span class="px-1.5 py-0.5 rounded text-xs font-semibold"
-                                          :class="p.media_kind === 'tv' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'"
+                                          :class="p.media_kind === 'tv' ? 'bg-blue-100 text-blue-700' : (p.media_kind === 'radio' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-700')"
                                           x-text="p.media_kind.toUpperCase()"></span>
                                 </td>
                                 <td class="px-2 py-1.5 text-slate-600" x-text="p.target_storage_name"></td>
@@ -209,8 +271,9 @@
 <script>
 function mediosAdmin() {
     return {
-        medios: [],
-        containers: [],
+        medios: @json($mediosJson ?? []),
+        roots: @json($roots ?? []),
+        families: @json($families ?? []),
         totalMedios: {{ $totalMedios ?? 0 }},
         search: '{{ $search ?? '' }}',
         kind: '{{ $kind ?? '' }}',
@@ -220,9 +283,19 @@ function mediosAdmin() {
         detectTarget: null,
         proposals: [],
         applying: false,
+        declaring: false,
 
         get pendingCount() {
             return this.proposals.filter(p => !p.declared).length;
+        },
+
+        /**
+         * Raíces de la familia seleccionada. Sin filtro, todas.
+         */
+        get visibleRoots() {
+            if (!this.kind) return this.roots;
+
+            return this.roots.filter(r => (r.tipos ?? []).includes(this.kind));
         },
 
         init() {
@@ -230,6 +303,15 @@ function mediosAdmin() {
         },
 
         load() {
+            this.reload();
+        },
+
+        /**
+         * El filtro por familia vive en el servidor: la lista de medios
+         * depende de él.
+         */
+        setKind(kind) {
+            this.kind = kind;
             this.reload();
         },
 
@@ -247,10 +329,59 @@ function mediosAdmin() {
 
                 const data = await res.json();
                 this.medios = data.medios ?? [];
-                this.containers = data.containers ?? [];
+                this.roots = data.roots ?? [];
+                this.families = data.families ?? [];
                 this.totalMedios = data.total ?? this.medios.length;
             } catch (e) {
                 this.showToast('No se pudo cargar el catálogo: ' + e.message, 'error');
+            }
+        },
+
+        /**
+         * Declara los pendientes de una raíz derivada.
+         *
+         * Una raíz derivada no es un storage: sus pendientes son canales
+         * planos que sí lo son, y cada uno se declara con el alta que el
+         * módulo ya tenía (`POST /admin/medios`).
+         */
+        async declarePending(root) {
+            const pendientes = root.pendientes_detalle ?? [];
+
+            if (pendientes.length === 0) return;
+
+            this.declaring = true;
+            let escritos = 0;
+
+            try {
+                for (const p of pendientes) {
+                    const res = await fetch('/admin/medios', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                            'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content ?? '',
+                        },
+                        body: JSON.stringify({
+                            storage_id: p.storage_id,
+                            subpath: '',
+                            name: p.nombre,
+                            region: null,
+                            media_kind: p.media_kind,
+                        }),
+                    });
+
+                    if (!res.ok) throw new Error('respuesta ' + res.status);
+
+                    escritos++;
+                }
+
+                this.showToast(`${escritos} medios declarados`, 'success');
+                this.reload();
+            } catch (e) {
+                this.showToast('No se pudieron declarar los medios: ' + e.message, 'error');
+            } finally {
+                this.declaring = false;
             }
         },
 
@@ -261,7 +392,7 @@ function mediosAdmin() {
             this.detectLoading = true;
 
             try {
-                const res = await fetch(`/admin/medios/detect?storage_id=${container.id}`, {
+                const res = await fetch(`/admin/medios/detect?storage_id=${container.storage_id}`, {
                     headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 });
 
@@ -291,7 +422,7 @@ function mediosAdmin() {
                         'X-Requested-With': 'XMLHttpRequest',
                         'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content ?? '',
                     },
-                    body: JSON.stringify({ storage_id: this.detectTarget.id }),
+                    body: JSON.stringify({ storage_id: this.detectTarget.storage_id }),
                 });
 
                 if (!res.ok) throw new Error('respuesta ' + res.status);

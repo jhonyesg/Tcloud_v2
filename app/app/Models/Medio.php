@@ -8,11 +8,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * Medio direccionable de TV o Radio.
+ * Medio direccionable de TV, Radio o Prensa.
  *
  * Un medio NO es un `storage_providers`: es un índice sobre
  * `(storage_id, subpath)` que permite pedir una franja horaria concreta de
- * un canal.
+ * un canal o tener catalogado un medio de prensa.
  *
  * Por qué no un storage: los sub-canales de los contenedores Emisoras
  * 01/02/03/04 (RD1, RD4, RD6, Radios/Bogota — ~84) viven dentro del
@@ -26,6 +26,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * `01 Caracol Tv`). `subpath` con valor = el canal cuelga de una carpeta
  * interna del storage (`Antioquia/BLU` dentro de `02 Emisoras 01 Reg`).
  *
+ * El tipo (`media_kind`) tiene tres valores. `prensa` es un tipo de
+ * CATÁLOGO, no de entrega: la prensa se declara y se ve en administración,
+ * pero no es solicitable por el cliente. El motivo está en
+ * `Medio::scopeSolicitables()`.
+ *
  * @property int $storage_id
  * @property string $subpath
  * @property string $name
@@ -37,9 +42,28 @@ class Medio extends Model
 {
     public const KIND_TV = 'tv';
     public const KIND_RADIO = 'radio';
+    public const KIND_PRENSA = 'prensa';
 
     /** @var list<string> */
     public const KINDS = [
+        self::KIND_TV,
+        self::KIND_RADIO,
+        self::KIND_PRENSA,
+    ];
+
+    /**
+     * Tipos que el cliente puede pedir en el módulo de Solicitud Puntual.
+     *
+     * `prensa` NO está en la lista, y es deliberado: la entrega de un medio
+     * solicitable se valida contra una grilla de slots derivada del instante
+     * que el grabador escribe en el nombre del archivo (`_DDMMYYYY_HHMMSS`).
+     * El material de prensa se fecha a nivel de DÍA —un PDF fechado, o una
+     * carpeta de día— y no tiene esa estructura: "media hora del Espectador
+     * del martes" no existe como unidad.
+     *
+     * @var list<string>
+     */
+    public const KINDS_SOLICITABLES = [
         self::KIND_TV,
         self::KIND_RADIO,
     ];
@@ -72,9 +96,36 @@ class Medio extends Model
         return $query->where('activo', true);
     }
 
+    /**
+     * Medios que el cliente puede pedir en el módulo de Solicitud Puntual.
+     *
+     * Excluye `prensa`: es material catalogado y administrable, pero no
+     * entregable por franja horaria. Ver `Medio::KINDS_SOLICITABLES`.
+     */
+    public function scopeSolicitables(Builder $query): Builder
+    {
+        return $query->whereIn('media_kind', self::KINDS_SOLICITABLES);
+    }
+
     public function scopeDeStorage(Builder $query, int $storageId): Builder
     {
         return $query->where('storage_id', $storageId);
+    }
+
+    /**
+     * ¿Este medio es de prensa?
+     */
+    public function esPrensa(): bool
+    {
+        return $this->media_kind === self::KIND_PRENSA;
+    }
+
+    /**
+     * ¿Este medio se puede pedir en Solicitud Puntual?
+     */
+    public function esSolicitable(): bool
+    {
+        return in_array((string) $this->media_kind, self::KINDS_SOLICITABLES, true);
     }
 
     /**
