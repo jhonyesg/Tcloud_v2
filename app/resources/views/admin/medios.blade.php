@@ -143,17 +143,17 @@
                 </div>
 
                 <div class="flex items-center gap-1">
-                    <button @click="pagina = Math.max(1, pagina - 1)" :disabled="pagina <= 1"
+                    <button @click="pagina = Math.max(1, paginaActual - 1)" :disabled="paginaActual <= 1"
                             class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
                         <i class="fas fa-chevron-left"></i>
                     </button>
                     <template x-for="p in paginas" :key="'top' + p">
                         <button @click="pagina = p"
                                 class="px-2.5 py-1 rounded-lg text-xs font-medium"
-                                :class="p === pagina ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                                :class="p === paginaActual ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'"
                                 x-text="p"></button>
                     </template>
-                    <button @click="pagina = Math.min(totalPaginas, pagina + 1)" :disabled="pagina >= totalPaginas"
+                    <button @click="pagina = Math.min(totalPaginas, paginaActual + 1)" :disabled="paginaActual >= totalPaginas"
                             class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
                         <i class="fas fa-chevron-right"></i>
                     </button>
@@ -239,26 +239,37 @@
             </table>
         </div>
 
-        <!-- Barra inferior: navegación de páginas -->
+        <!-- Barra inferior: buscador y navegación duplicados -->
         <div class="px-4 py-3 border-t border-slate-100 flex items-center justify-between flex-wrap gap-3">
             <span class="text-xs text-slate-500" x-text="'Mostrando ' + rango.desde + '-' + rango.hasta + ' de ' + mediosOrdenados.length"></span>
 
-            <div class="flex items-center gap-1">
-                <button @click="pagina = Math.max(1, pagina - 1)" :disabled="pagina <= 1"
-                        class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
-                    <i class="fas fa-chevron-left"></i>
-                </button>
-                <template x-for="p in paginas" :key="'bot' + p">
-                    <button @click="pagina = p"
-                            class="px-2.5 py-1 rounded-lg text-xs font-medium"
-                            :class="p === pagina ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'"
-                            x-text="p"></button>
-                </template>
-                <button @click="pagina = Math.min(totalPaginas, pagina + 1)" :disabled="pagina >= totalPaginas"
-                        class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
-                    <i class="fas fa-chevron-right"></i>
-                </button>
+            <div class="flex items-center gap-2 flex-wrap">
+                <div class="relative">
+                    <i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+                    <input type="search" x-model="search" @input.debounce.400ms="reload()"
+                           placeholder="Buscar medio, región o ruta…"
+                           class="w-64 pl-9 pr-3 py-1.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
+                </div>
+
+                <div class="flex items-center gap-1">
+                    <button @click="pagina = Math.max(1, paginaActual - 1)" :disabled="paginaActual <= 1"
+                            class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
+                        <i class="fas fa-chevron-left"></i>
+                    </button>
+                    <template x-for="p in paginas" :key="'bot' + p">
+                        <button @click="pagina = p"
+                                class="px-2.5 py-1 rounded-lg text-xs font-medium"
+                                :class="p === paginaActual ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                                x-text="p"></button>
+                    </template>
+                    <button @click="pagina = Math.min(totalPaginas, paginaActual + 1)" :disabled="paginaActual >= totalPaginas"
+                            class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
+                        <i class="fas fa-chevron-right"></i>
+                    </button>
+                </div>
             </div>
+        </div>
+    </div>
         </div>
     </div>
 

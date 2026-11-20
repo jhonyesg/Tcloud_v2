@@ -467,7 +467,7 @@ try {
     h_check(str_contains($body, 'totalPaginas'), 'la tabla calcula el total de páginas');
     h_check(str_contains($body, 'rango.desde'), 'la tabla muestra el rango de la vista');
     h_check(substr_count($body, 'fa-chevron-left') === 2, 'hay navegación de páginas arriba y abajo');
-    h_check(substr_count($body, 'Buscar medio') === 1, 'hay un solo cuadro de búsqueda, junto a la navegación');
+    h_check(substr_count($body, 'Buscar medio') === 2, 'el cuadro de búsqueda acompaña a la navegación en los dos paneles');
 
     $json = $dispatch('GET', '/admin/medios');
     $data = json_decode($json->getContent(), true);
