@@ -2973,10 +2973,57 @@ La pantalla lista **raíces**, no solo contenedores:
   ~402.000 filas para obtener una lista que el bootstrap ya produce.
 
 Los canales con material pero **sin storage** (`Canal_Congreso`,
-`Telemedellin`, `tv_Siglo_01` en `Disco_I/television`; `El_Diario`, `Patria`,
+`Telemedillin`, `tv_Siglo_01` en `Disco_I/television`; `El_Diario`, `Patria`,
 `QHB_Cali`, `QHB_Pereira` en `Disco_C/Prensa`) se reportan como huérfanos con
 su path exacto. El sistema **NO los crea**: sin storage no hay dónde
 anclarlos, y quién ve un storage nuevo es una decisión de negocio.
+
+### Una ruta que existe pero NO entra en la cobertura
+
+`tv_Siglo_01` (`Disco_I/television`) es un **grabador flexible**: el grabador
+lo escribe (`canales.codigo = 'tv_siglo_01'`, activo) pero su material no
+entra en la cobertura del catálogo.
+
+Su storage existe con **`enabled = false`**. Esa es la marca de "ruta
+conocida y gestionada, pero fuera del catálogo":
+
+- el escaneo de raíz lo ve como storage, así que **deja de reportarlo como
+  huérfano** (`storagePathIndex()` incluye los deshabilitados);
+- `flatChannelStorages()` exige `enabled = true`, así que **no se propone
+  como medio** ni entra al bootstrap;
+- el cron `storage:sync` exige `enabled = true`, así que **no se indexa**;
+- `MedioCatalogService::declare()` rechaza declararlo, así que **no hay medio**.
+
+La alternativa sería una lista de exclusión por ruta en la config, pero el
+storage deshabilitado deja constancia de la decisión en `/admin/storages` y no
+necesita tocar código.
+
+### Limpieza de una carpeta de grabación huérfana
+
+`Disco_I/television/Telemedillin` (con doble L) era una captura puntual del
+16-nov que quedó en una carpeta mal escrita: ningún canal del grabador
+apuntaba ahí, no estaba indexada en `files` y sus archivos no coincidían con
+los del canal real (`Telemedellin/`, storage 21). Se borró: 7,4 GB liberados,
+el canal real intacto.
+
+**Antes de borrar una carpeta de grabación** hay que verificar cuatro cosas,
+en este orden (los nombres casi idénticos son la trampa):
+
+```bash
+# 1. ¿Algún canal del grabador apunta a esa ruta?
+PGPASSWORD=... psql -h 192.168.0.138 -p 5433 -U grabador_app -d tcloud \
+  -c "SELECT codigo, activo, ruta_descarga FROM canales WHERE ruta_descarga ILIKE '%<carpeta>%';"
+
+# 2. ¿Se sigue escribiendo? (la mtime del archivo más reciente)
+find <carpeta> -type f -printf '%T@ %p\n' | sort -rn | head -1
+
+# 3. ¿Está indexada en Tcloud?
+PGPASSWORD=cloud123 psql -h 127.0.0.1 -U cloud -d tcloudstorage \
+  -c "SELECT storage_provider_id, count(*) FROM files WHERE path LIKE '%<carpeta>%' GROUP BY 1;"
+
+# 4. ¿Los archivos coinciden con los del canal real?
+comm -12 <(ls -1 <carpeta>/<dia> | sort) <(ls -1 <canal_real>/<dia> | sort) | wc -l
+```
 
 El escaneo de disco cuesta ~1,5 s, así que las raíces se cachean 60 s
 (`medios:roots`) y se invalidan al declarar, editar o dar de baja un medio.

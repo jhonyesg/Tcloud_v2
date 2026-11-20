@@ -108,6 +108,11 @@ try {
     h_file($base . '/Aplicaciones/config/Puntual_01.txt', 'config');
     h_file($base . '/Aplicaciones/config/Readme.md', 'config');
 
+    // Una carpeta con material junto a un canal, pero SIN storage propio:
+    // es el caso que el catálogo reporta como huérfano.
+    h_mkdir($base . '/medios/huerfano/20260101');
+    h_file($base . '/medios/huerfano/20260101/huerfano_20260101_000100.mp4', 'video');
+
     $crear = function (string $nombre, string $ruta) use (&$storagesIds) {
         $s = StorageProvider::query()->create([
             'name' => $nombre,
@@ -322,7 +327,9 @@ try {
     h_check($porTipo['radio'] > 0, 'hay raíces de radio (' . $porTipo['radio'] . ')');
     h_check($porTipo['prensa'] > 0, 'hay raíces de prensa (' . $porTipo['prensa'] . ')');
 
-    // Los canales de TV con material y sin storage se reportan.
+    // Los canales con material y sin storage se reportan. El fixture del
+    // harness los produce: el catálogo no depende de lo que haya en
+    // producción para que la prueba signifique algo.
     $huerfanos = [];
 
     foreach ($roots as $r) {
@@ -331,18 +338,15 @@ try {
         }
     }
 
-    $tvHuerfano = null;
-
-    foreach ($huerfanos as $nombre => $ruta) {
-        if (str_contains($ruta, '/television/')) {
-            $tvHuerfano = $nombre;
-            break;
-        }
-    }
+    h_check(
+        isset($huerfanos['huerfano']),
+        'se reporta una carpeta con material y sin storage',
+        'no se reportó ningún huérfano: ' . implode(', ', array_keys($huerfanos))
+    );
 
     h_check(
-        $tvHuerfano !== null,
-        'se reporta un canal de TV con material y sin storage (' . ($tvHuerfano ?: 'ninguno') . ')'
+        ! isset($huerfanos['Harness TV']),
+        'un canal con storage propio no se reporta como huérfano'
     );
 
     // Reportarlos NO crea storages.
