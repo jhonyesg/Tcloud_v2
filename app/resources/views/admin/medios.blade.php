@@ -13,11 +13,6 @@
                 <span class="text-slate-400" x-text="totalMedios + ' declarados'"></span>
             </p>
         </div>
-        <div class="flex items-center gap-2">
-            <input type="search" x-model="search" @input.debounce.400ms="reload()"
-                   placeholder="Buscar medio, región o ruta…"
-                   class="w-64 px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
-        </div>
     </div>
 
     <!-- Toast -->
@@ -129,29 +124,88 @@
 
     <!-- Medios declarados -->
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-            <h2 class="font-semibold text-slate-800">
-                Medios declarados
-                <span class="font-normal text-slate-400" x-show="kind" x-text="'— ' + (families.find(f => f.kind === kind)?.label ?? '')"></span>
-            </h2>
-            <span class="text-xs text-slate-500" x-text="medios.length + ' en la vista'"></span>
+        <!-- Barra superior: búsqueda, rango y navegación de páginas -->
+        <div class="px-4 py-3 flex items-center justify-between flex-wrap gap-3 border-b border-slate-100">
+            <div class="min-w-0">
+                <h2 class="font-semibold text-slate-800">
+                    Medios declarados
+                    <span class="font-normal text-slate-400" x-show="kind" x-text="'— ' + (families.find(f => f.kind === kind)?.label ?? '')"></span>
+                </h2>
+                <p class="text-xs text-slate-500 mt-0.5" x-text="'Mostrando ' + rango.desde + '-' + rango.hasta + ' de ' + mediosOrdenados.length"></p>
+            </div>
+
+            <div class="flex items-center gap-2 flex-wrap">
+                <div class="relative">
+                    <i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+                    <input type="search" x-model="search" @input.debounce.400ms="reload()"
+                           placeholder="Buscar medio, región o ruta…"
+                           class="w-72 pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
+                </div>
+
+                <div class="flex items-center gap-1">
+                    <button @click="pagina = Math.max(1, pagina - 1)" :disabled="pagina <= 1"
+                            class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
+                        <i class="fas fa-chevron-left"></i>
+                    </button>
+                    <template x-for="p in paginas" :key="'top' + p">
+                        <button @click="pagina = p"
+                                class="px-2.5 py-1 rounded-lg text-xs font-medium"
+                                :class="p === pagina ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                                x-text="p"></button>
+                    </template>
+                    <button @click="pagina = Math.min(totalPaginas, pagina + 1)" :disabled="pagina >= totalPaginas"
+                            class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
+                        <i class="fas fa-chevron-right"></i>
+                    </button>
+                </div>
+            </div>
         </div>
 
         <div class="overflow-x-auto">
             <table class="w-full text-sm">
                 <thead class="bg-slate-50 text-xs uppercase tracking-wider text-slate-500">
                     <tr>
-                        <th class="px-4 py-2 text-left font-semibold">Medio</th>
-                        <th class="px-4 py-2 text-left font-semibold">Región</th>
-                        <th class="px-4 py-2 text-left font-semibold">Tipo</th>
-                        <th class="px-4 py-2 text-left font-semibold">Storage</th>
-                        <th class="px-4 py-2 text-left font-semibold">Ruta interna</th>
-                        <th class="px-4 py-2 text-left font-semibold">Estado</th>
+                        <th class="px-4 py-2 text-left font-semibold">
+                            <button @click="ordenarPor('name')" class="inline-flex items-center gap-1 hover:text-slate-700" title="Ordenar por medio">
+                                Medio
+                                <i class="fas" :class="iconoOrden('name') + ' text-[10px]'"></i>
+                            </button>
+                        </th>
+                        <th class="px-4 py-2 text-left font-semibold">
+                            <button @click="ordenarPor('region')" class="inline-flex items-center gap-1 hover:text-slate-700" title="Ordenar por región">
+                                Región
+                                <i class="fas" :class="iconoOrden('region') + ' text-[10px]'"></i>
+                            </button>
+                        </th>
+                        <th class="px-4 py-2 text-left font-semibold">
+                            <button @click="ordenarPor('media_kind')" class="inline-flex items-center gap-1 hover:text-slate-700" title="Ordenar por tipo">
+                                Tipo
+                                <i class="fas" :class="iconoOrden('media_kind') + ' text-[10px]'"></i>
+                            </button>
+                        </th>
+                        <th class="px-4 py-2 text-left font-semibold">
+                            <button @click="ordenarPor('storage')" class="inline-flex items-center gap-1 hover:text-slate-700" title="Ordenar por storage">
+                                Storage
+                                <i class="fas" :class="iconoOrden('storage') + ' text-[10px]'"></i>
+                            </button>
+                        </th>
+                        <th class="px-4 py-2 text-left font-semibold">
+                            <button @click="ordenarPor('subpath')" class="inline-flex items-center gap-1 hover:text-slate-700" title="Ordenar por ruta interna">
+                                Ruta interna
+                                <i class="fas" :class="iconoOrden('subpath') + ' text-[10px]'"></i>
+                            </button>
+                        </th>
+                        <th class="px-4 py-2 text-left font-semibold">
+                            <button @click="ordenarPor('activo')" class="inline-flex items-center gap-1 hover:text-slate-700" title="Ordenar por estado">
+                                Estado
+                                <i class="fas" :class="iconoOrden('activo') + ' text-[10px]'"></i>
+                            </button>
+                        </th>
                         <th class="px-4 py-2 text-right font-semibold">Acciones</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
-                    <template x-for="m in medios" :key="m.id">
+                    <template x-for="m in mediosPagina" :key="m.id">
                         <tr :class="m.activo ? '' : 'opacity-50'">
                             <td class="px-4 py-2 font-medium text-slate-800" x-text="m.name"></td>
                             <td class="px-4 py-2 text-slate-600" x-text="m.region || '—'"></td>
@@ -176,13 +230,35 @@
                             </td>
                         </tr>
                     </template>
-                    <tr x-show="medios.length === 0">
+                    <tr x-show="mediosPagina.length === 0">
                         <td colspan="7" class="px-4 py-8 text-center text-slate-400">
                             No hay medios que coincidan.
                         </td>
                     </tr>
                 </tbody>
             </table>
+        </div>
+
+        <!-- Barra inferior: navegación de páginas -->
+        <div class="px-4 py-3 border-t border-slate-100 flex items-center justify-between flex-wrap gap-3">
+            <span class="text-xs text-slate-500" x-text="'Mostrando ' + rango.desde + '-' + rango.hasta + ' de ' + mediosOrdenados.length"></span>
+
+            <div class="flex items-center gap-1">
+                <button @click="pagina = Math.max(1, pagina - 1)" :disabled="pagina <= 1"
+                        class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <template x-for="p in paginas" :key="'bot' + p">
+                    <button @click="pagina = p"
+                            class="px-2.5 py-1 rounded-lg text-xs font-medium"
+                            :class="p === pagina ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                            x-text="p"></button>
+                </template>
+                <button @click="pagina = Math.min(totalPaginas, pagina + 1)" :disabled="pagina >= totalPaginas"
+                        class="px-2 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
         </div>
     </div>
 
@@ -285,8 +361,141 @@ function mediosAdmin() {
         applying: false,
         declaring: false,
 
+        // Orden y paginación de la tabla de medios declarados.
+        sort: 'name',
+        dir: 'asc',
+        pagina: 1,
+        porPagina: 25,
+
         get pendingCount() {
             return this.proposals.filter(p => !p.declared).length;
+        },
+
+        /**
+         * Medios de la familia seleccionada, ordenados.
+         *
+         * El orden es de CLIENTE: el catálogo son ~300 filas, no da para
+         * pedir una página al servidor por cada clic en un encabezado.
+         */
+        get mediosOrdenados() {
+            const dir = this.dir === 'desc' ? -1 : 1;
+
+            return [...this.medios].sort((a, b) => {
+                const va = this.valorOrden(a, this.sort);
+                const vb = this.valorOrden(b, this.sort);
+
+                if (va < vb) return -1 * dir;
+                if (va > vb) return 1 * dir;
+
+                return 0;
+            });
+        },
+
+        /**
+         * Valor comparable de un medio para la columna pedida.
+         *
+         * Los valores vacíos van AL FINAL en ascendente, como los NULL de
+         * PostgreSQL: un medio sin región o sin ruta interna no es lo
+         * primero que el operador quiere ver.
+         */
+        valorOrden(m, columna) {
+            const vacio = '￿';
+
+            switch (columna) {
+                case 'region':
+                    return (m.region || vacio).toLowerCase();
+                case 'media_kind':
+                    return (m.media_kind || vacio).toLowerCase();
+                case 'storage':
+                    return (m.storage?.name || vacio).toLowerCase();
+                case 'subpath':
+                    return (m.subpath || vacio).toLowerCase();
+                case 'activo':
+                    return m.activo ? 1 : 0;
+                default:
+                    return (m.name || vacio).toLowerCase();
+            }
+        },
+
+        /**
+         * Página actual, acotada al rango real.
+         *
+         * Sin el acotado, quedarse en la última página y que el catálogo
+         * cambie deja la vista vacía con un rango imposible («Mostrando
+         * 2451-61 de 61»).
+         */
+        get paginaActual() {
+            return Math.min(Math.max(1, this.pagina), this.totalPaginas);
+        },
+
+        /**
+         * Medios de la página actual.
+         */
+        get mediosPagina() {
+            const desde = (this.paginaActual - 1) * this.porPagina;
+
+            return this.mediosOrdenados.slice(desde, desde + this.porPagina);
+        },
+
+        /**
+         * Ventana de páginas a mostrar en el panel de navegación.
+         */
+        get paginas() {
+            const total = this.totalPaginas;
+            const desde = Math.max(1, this.paginaActual - 2);
+            const hasta = Math.min(total, desde + 4);
+            const out = [];
+
+            for (let p = desde; p <= hasta; p++) {
+                out.push(p);
+            }
+
+            return out;
+        },
+
+        get totalPaginas() {
+            return Math.max(1, Math.ceil(this.mediosOrdenados.length / this.porPagina));
+        },
+
+        /**
+         * «Mostrando X-Y de Z».
+         */
+        get rango() {
+            const total = this.mediosOrdenados.length;
+
+            if (total === 0) {
+                return { desde: 0, hasta: 0 };
+            }
+
+            const desde = (this.paginaActual - 1) * this.porPagina + 1;
+
+            return { desde, hasta: Math.min(desde + this.mediosPagina.length - 1, total) };
+        },
+
+        /**
+         * Ordena por una columna. Un click ordena ascendente; otro click
+         * sobre la misma columna invierte el sentido.
+         */
+        ordenarPor(columna) {
+            if (this.sort === columna) {
+                this.dir = this.dir === 'asc' ? 'desc' : 'asc';
+            } else {
+                this.sort = columna;
+                this.dir = 'asc';
+            }
+
+            this.pagina = 1;
+        },
+
+        /**
+         * El icono del encabezado: flecha arriba, abajo o ninguna.
+         */
+        iconoOrden(columna) {
+            if (this.sort !== columna) {
+                return 'fa-sort';
+            }
+
+            return this.dir === 'asc' ? 'fa-arrow-up-long' : 'fa-arrow-down-long';
         },
 
         /**
@@ -319,6 +528,10 @@ function mediosAdmin() {
             const params = new URLSearchParams();
             if (this.search) params.set('q', this.search);
             if (this.kind) params.set('kind', this.kind);
+
+            // Un filtro nuevo deja la página actual sin sentido: se vuelve
+            // a la primera.
+            this.pagina = 1;
 
             try {
                 const res = await fetch(`/admin/medios?${params}`, {

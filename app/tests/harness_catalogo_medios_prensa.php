@@ -454,6 +454,21 @@ try {
     h_check(! str_contains($body, '<select'), 'la página NO tiene un desplegable de tipos');
     h_check(str_contains($body, 'data-nav-path="/admin/medios"'), 'la ruta del módulo no cambia');
 
+    // Orden y paginación de la tabla de medios declarados.
+    foreach (['name', 'region', 'media_kind', 'storage', 'subpath', 'activo'] as $columna) {
+        h_check(
+            str_contains($body, "ordenarPor('{$columna}')"),
+            "el encabezado «{$columna}» ordena la tabla"
+        );
+    }
+
+    h_check(str_contains($body, 'mediosOrdenados'), 'la tabla ordena los medios');
+    h_check(str_contains($body, 'mediosPagina'), 'la tabla pagina los medios');
+    h_check(str_contains($body, 'totalPaginas'), 'la tabla calcula el total de páginas');
+    h_check(str_contains($body, 'rango.desde'), 'la tabla muestra el rango de la vista');
+    h_check(substr_count($body, 'fa-chevron-left') === 2, 'hay navegación de páginas arriba y abajo');
+    h_check(substr_count($body, 'Buscar medio') === 1, 'hay un solo cuadro de búsqueda, junto a la navegación');
+
     $json = $dispatch('GET', '/admin/medios');
     $data = json_decode($json->getContent(), true);
 
