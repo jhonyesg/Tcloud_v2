@@ -2882,6 +2882,137 @@ Comandos: `medios:bootstrap` (siembra los canales planos) y
 `medios:remapear --todos` (da de alta los sub-canales de los contenedores
 Emisoras 01/02/03/04). Los dos son informe por defecto y escriben solo con
 `--apply --yes`. La UI y la consola comparten `MedioCatalogService`.
+
+## Catálogo de medios: TV, Radio y Prensa (change `catalogo-medios-tv-radio-prensa`, 2026-11-20)
+
+El módulo de administración `/admin/medios` se llama **"Catálogo de medios"**
+(antes "Medios", y "Medios de TV y Radio" en el título). La URL NO cambia:
+`data-nav-path="/admin/medios"` es el ancla que marca la sección activa.
+
+### Las tres familias
+
+`medios.media_kind` admite `tv`, `radio` y **`prensa`**. La migración
+`2026_11_20_120000_allow_prensa_media_kind_in_medios` rehace el `CHECK` de la
+base; es reversible y su `down()` **falla de forma segura** si quedan medios
+de prensa (el `CHECK` no los admite y la transacción revierte el `DROP`).
+
+### La prensa se cataloga pero NO se solicita
+
+**Regla dura**: la prensa se ve y se mapea en administración, pero no existe
+para el cliente. El motivo es estructural, no una preferencia: la entrega
+por franja se valida contra una grilla de slots derivada del instante del
+nombre del archivo (`_DDMMYYYY_HHMMSS`), y el material de prensa se fecha a
+nivel de DÍA —un PDF o una carpeta de día—. "Media hora del Espectador del
+martes" no existe como unidad.
+
+`Medio::KINDS_SOLICITABLES` (tv, radio) es la lista; `Medio::scopeSolicitables()`
+la aplica. **El filtro va ANTES de la excepción del admin** en
+`MedioCatalogService::availableFor()`: el admin ve el catálogo COMPLETO de
+lo solicitable, y la prensa no está en él.
+
+**Las CUATRO vías que aceptan un `medio_id` deben aplicar el guard**:
+
+| Vía | Guard |
+|---|---|
+| `GET /solicitud-puntual/catalogo` | `availableFor()` → `scopeSolicitables()` |
+| `GET /solicitud-puntual/estimate` | `PuntualRequestService::estimate()` → `assertSolicitable()` |
+| `GET /solicitud-puntual/dias` | `assertMedioSolicitable()` (público, en el servicio) |
+| `POST /solicitud-puntual` | `PuntualRequestService::create()` → `assertSolicitable()` |
+
+La ficha y el listado de días son **oráculos**: aunque no devuelvan el
+`file_id` ni la ruta física, el instante, el nombre y el tamaño confirman que
+el material existe, y el `medio_id` se puede adivinar. Un endpoint nuevo que
+acepte un medio y lea material SIN pasar por el guard es una fuga.
+
+### La detección: el contenido manda
+
+El tipo se deduce de la extensión de un archivo real, leyendo el disco:
+
+| Extensión | Tipo |
+|---|---|
+| `mp4 mkv avi mov m4v webm mpg mpeg ts m2ts` | `tv` |
+| `mp3 m4a aac wav flac ogg oga opus wma amr` | `radio` |
+| `pdf jpg jpeg png txt doc docx` | `prensa` |
+
+El muestreo recorre **tres niveles**: los archivos de las carpetas-día, un
+nivel dentro de la carpeta-día (el material de prensa escaneada:
+`pdf_paginas_ocr/01.pdf`) y los archivos sueltos de la raíz del outlet (la
+prensa sin carpeta-día: `Opinion_20261118.pdf`). El nivel 1 se consulta
+primero para no cambiar el comportamiento de TV y radio.
+
+Una carpeta es un medio si tiene carpetas-día **O** documentos sueltos en la
+raíz. **Las rutas bajo `Aplicaciones` quedan excluidas**: ahí viven los
+scripts, la documentación y la configuración de los puntuales.
+
+**Los archivos ocultos se ignoran.** Un rsync en curso deja `.fuse_hidden*`
+en el directorio, y `pathinfo` de ese nombre devuelve una extensión de adorno
+(`fuse_hidden00030577000000a9`) que no corresponde a ningún formato: dos
+canales perdían su material y caían al fallback del mime.
+
+### Una carpeta física, una identidad
+
+`MedioCatalogService::resolveTarget()` reconoce el storage que **CONTIENE**
+la ruta, no solo el que coincide exactamente (`findByNormalizedPath()` hace
+coincidencia exacta de `physical_path_normalized`). Sin eso, `Revista/Semana`
+visto desde la raíz `Disco_C/Prensa` y `Semana` visto desde la raíz
+`Revista` serían dos medios para la misma carpeta.
+
+El escaneo de una raíz **no desciende** en un subárbol que cubre otro
+mecanismo (otro contenedor o el bootstrap de canales planos). Un canal con
+storage propio pero SIN material NO se salta: nadie más lo propone.
+
+### Las raíces por mapear
+
+La pantalla lista **raíces**, no solo contenedores:
+
+- el **CONTENEDOR** declarado (`folder_layout = grouped_by_subfolder`): su
+  subárbol lo recorre el escaneo de contenedor;
+- la **RAÍZ DERIVADA**: el directorio que agrupa a los canales planos de una
+  familia (`Disco_C/television`, `Disco_C/Prensa`…). **No se crea un storage
+  para una raíz derivada**: indexar el árbol completo de TV en `files` añadiría
+  ~402.000 filas para obtener una lista que el bootstrap ya produce.
+
+Los canales con material pero **sin storage** (`Canal_Congreso`,
+`Telemedellin`, `tv_Siglo_01` en `Disco_I/television`; `El_Diario`, `Patria`,
+`QHB_Cali`, `QHB_Pereira` en `Disco_C/Prensa`) se reportan como huérfanos con
+su path exacto. El sistema **NO los crea**: sin storage no hay dónde
+anclarlos, y quién ve un storage nuevo es una decisión de negocio.
+
+El escaneo de disco cuesta ~1,5 s, así que las raíces se cachean 60 s
+(`medios:roots`) y se invalidan al declarar, editar o dar de baja un medio.
+
+### Comandos
+
+```bash
+cd app
+php artisan medios:bootstrap              # informe de los canales planos (TV, radio y prensa)
+php artisan medios:bootstrap --apply --yes
+php artisan medios:remapear --storage=37  # informe de un contenedor
+php artisan medios:remapear --todos --apply --yes
+```
+
+### Verificación
+
+```bash
+cd app
+php tests/harness_catalogo_medios_prensa.php   # detección, blindaje, raíces y pantalla
+php tests/harness_solicitud_puntual.php        # el flujo del cliente sigue igual
+php tests/harness_route_contract.php
+php tests/tailwind_coverage_check.php
+```
+
+### Lo que NO cubre este change
+
+- **La entrega de prensa al cliente**: es otro change (modo día completo).
+- **La variante `corto`** (`Disco_B/television/corto/Canal_Rcn_C`): graba con
+  `_YYMMDD_HHMMSS` a 5 min, nomenclatura que el parser de slots no entiende.
+- **Los storages duplicados**: hay 5 rutas con dos filas de
+  `storage_providers` (4 de radio y 1 de `Aplicaciones`), preexisting desde
+  2026-11-18. Cada una tiene dos medios con nombres distintos para el mismo
+  material físico. Se resuelven con el merge (`duplicate_of_storage_id`), no
+  con este change.
+- **La región de los medios de radio**: hay 8 radios con `region = 'Bogotá'`
+  que en realidad son regionales (Tropicana Pasto, Popayan, Pereira…).
 <!-- ODD:BEGIN -->
 ## Organic Driven Development (ODD)
 
