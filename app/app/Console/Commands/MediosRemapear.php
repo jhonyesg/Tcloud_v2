@@ -11,7 +11,7 @@ use Illuminate\Console\Command;
  *
  * QUÉ HACE: recorre un storage contenedor (`folder_layout =
  * 'grouped_by_subfolder'`: los cinco contenedores Emisoras de radio, más
- * `Diarios` y `Revistas` de prensa) y propone un medio por cada outlet que
+ * `Prensa` y `Revistas` de prensa) y propone un medio por cada outlet que
  * encuentre dentro.
  *
  * Un outlet de TV o radio es una carpeta cuyas subcarpetas directas son

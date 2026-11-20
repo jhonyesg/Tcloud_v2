@@ -42,6 +42,7 @@ use App\Models\StorageProvider;
 use App\Models\User;
 use App\Services\MisArchivos\MedioCatalogService;
 use App\Services\MisArchivos\PuntualRequestService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 $tag = 'hmpc_' . substr(bin2hex(random_bytes(4)), 0, 8);
@@ -135,6 +136,11 @@ try {
     $crear('Harness Prensa B', $base . '/medios/prensa_b');
     $crear('Harness Prensa C', $base . '/medios/prensa_c');
     $crear('Harness Config', $base . '/Aplicaciones/config');
+
+    // Las raíces se cachean 60 s (`medios:roots`). Sin invalidarla, el
+    // harness puede leer un payload calculado antes de que existieran sus
+    // fixtures y fallar de forma intermitente.
+    Cache::forget('medios:roots');
 
     // ------------------------------------------------------------------
     h_section('detección: la familia se deduce del contenido');
