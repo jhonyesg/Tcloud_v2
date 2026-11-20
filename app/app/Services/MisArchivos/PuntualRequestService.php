@@ -372,6 +372,25 @@ class PuntualRequestService
             );
         }
 
+        // La prensa se cataloga pero no se pide: su material es atómico
+        // (un PDF fechado o una carpeta de día) y la cobertura de este
+        // módulo se valida contra una grilla de slots por intervalo.
+        // El rechazo va PRIMERO, antes que la excepción del admin: una
+        // POST directa no puede saltarse el filtro del catálogo.
+        if ($medio->esPrensa()) {
+            throw new PuntualRequestException(
+                'medio_no_solicitable',
+                'La entrega de prensa no está habilitada en este módulo: el material de prensa se pide por día completo, no por franja horaria.',
+            );
+        }
+
+        if (! $medio->esSolicitable()) {
+            throw new PuntualRequestException(
+                'medio_no_solicitable',
+                'Ese medio no se puede pedir por este módulo.',
+            );
+        }
+
         $storage = $medio->storage;
 
         if ($storage !== null && $this->catalog->isProductionTree($storage)) {

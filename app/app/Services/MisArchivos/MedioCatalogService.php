@@ -318,13 +318,18 @@ class MedioCatalogService
      * herramienta de emisión de entregas con registro contable, no una
      * petición de material ajeno.
      *
+     * EL FILTRO DE TIPO SE APLICA ANTES DE LA EXCEPCIÓN DEL ADMIN: la
+     * prensa no es solicitable para nadie, admin incluido. Es material
+     * atómico —un PDF fechado o una carpeta de día— y la entrega de este
+     * módulo se valida contra una grilla de slots que la prensa no tiene.
+     *
      * @return Collection<int,Medio>
      */
     public function availableFor(User $user): Collection
     {
         $medios = Medio::query()
             ->with('storage')
-            ->where('activo', true)
+            ->solicitables()
             ->orderBy('name')
             ->get();
 
