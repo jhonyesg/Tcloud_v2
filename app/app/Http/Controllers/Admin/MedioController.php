@@ -48,16 +48,38 @@ class MedioController extends Controller
         $kind = $request->query('kind');
 
         $medios = $this->queryMedios($search, $kind);
-        $containers = $this->containers();
+        $roots = $this->roots();
 
         return view('admin.medios', [
             'medios' => $medios,
-            'containers' => $containers,
+            'roots' => $roots,
+            'containers' => $this->containersFrom($roots),
+            'families' => $this->families(),
             'search' => $search,
             'kind' => $kind,
             'kinds' => Medio::KINDS,
             'totalMedios' => Medio::query()->count(),
         ]);
+    }
+
+    /**
+     * Las mismas raíces, con la forma que espera la vista actual.
+     *
+     * @param list<array<string,mixed>> $roots
+     * @return list<array{id:int,name:string,base_path:string,detectados:int,pendientes:int}>
+     */
+    private function containersFrom(array $roots): array
+    {
+        return array_values(array_map(
+            fn (array $r) => [
+                'id' => (int) ($r['storage_id'] ?? 0),
+                'name' => (string) $r['nombre'],
+                'base_path' => (string) $r['base_path'],
+                'detectados' => (int) $r['detectados'],
+                'pendientes' => (int) $r['pendientes'],
+            ],
+            array_filter($roots, fn (array $r) => $r['origen'] === 'contenedor'),
+        ));
     }
 
     /**
@@ -80,9 +102,62 @@ class MedioController extends Controller
                 'activo' => (bool) $m->activo,
                 'storage' => ['name' => (string) ($m->storage?->name ?? '')],
             ])->values(),
-            'containers' => $this->containers(),
+            'roots' => $this->roots(),
+            'containers' => $this->containersFrom($this->roots()),
+            'families' => $this->families(),
             'total' => Medio::query()->count(),
         ]);
+    }
+
+    /**
+     * Raíces de material, agrupadas para la pantalla.
+     *
+     * @return list<array<string,mixed>>
+     */
+    private function roots(): array
+    {
+        return $this->catalog->roots();
+    }
+
+    /**
+     * Resumen por familia: cuántos medios hay y cuántas raíces los cubren.
+     *
+     * @return list<array{kind:string,label:string,medios:int,raices:int,pendientes:int}>
+     */
+    private function families(): array
+    {
+        $conteo = Medio::query()
+            ->selectRaw('media_kind, count(*) as total')
+            ->where('activo', true)
+            ->groupBy('media_kind')
+            ->pluck('total', 'media_kind');
+
+        $roots = $this->catalog->roots();
+
+        $families = [];
+
+        foreach (Medio::KINDS as $kind) {
+            $families[] = [
+                'kind' => $kind,
+                'label' => match ($kind) {
+                    Medio::KIND_TV => 'Televisión',
+                    Medio::KIND_RADIO => 'Radio',
+                    Medio::KIND_PRENSA => 'Prensa',
+                    default => $kind,
+                },
+                'medios' => (int) ($conteo[$kind] ?? 0),
+                'raices' => count(array_filter(
+                    $roots,
+                    fn (array $r) => in_array($kind, $r['tipos'], true),
+                )),
+                'pendientes' => (int) array_sum(array_map(
+                    fn (array $r) => in_array($kind, $r['tipos'], true) ? $r['pendientes'] : 0,
+                    $roots,
+                )),
+            ];
+        }
+
+        return $families;
     }
 
     /**
@@ -102,32 +177,6 @@ class MedioController extends Controller
             ->when(in_array($kind, Medio::KINDS, true), fn ($query) => $query->where('media_kind', $kind))
             ->orderBy('name')
             ->get();
-    }
-
-    /**
-     * Contenedores con sub-canales por declarar.
-     *
-     * @return list<array{id:int,name:string,base_path:string,detectados:int,pendientes:int}>
-     */
-    private function containers(): array
-    {
-        return StorageProvider::query()
-            ->where('kind', 'local')
-            ->where('folder_layout', 'grouped_by_subfolder')
-            ->orderBy('name')
-            ->get()
-            ->map(function (StorageProvider $container) {
-                $proposals = $this->catalog->detectSubchannels($container);
-
-                return [
-                    'id' => (int) $container->id,
-                    'name' => (string) $container->name,
-                    'base_path' => (string) $container->base_path,
-                    'detectados' => count($proposals),
-                    'pendientes' => count(array_filter($proposals, fn (array $p) => ! $p['declared'])),
-                ];
-            })
-            ->all();
     }
 
     /**
@@ -280,6 +329,8 @@ class MedioController extends Controller
         $medio->fill($validated);
         $medio->save();
 
+        $this->catalog->forgetRoots();
+
         return response()->json(['medio' => $this->serialize($medio->refresh())]);
     }
 
@@ -294,6 +345,8 @@ class MedioController extends Controller
     {
         $medio->activo = false;
         $medio->save();
+
+        $this->catalog->forgetRoots();
 
         return response()->json(['medio' => $this->serialize($medio->refresh())]);
     }

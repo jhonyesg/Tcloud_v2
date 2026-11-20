@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\MountGuard;
 use App\Support\Utf8;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -128,6 +129,12 @@ class MedioCatalogService
      */
     private const SAMPLE_NESTED_DAY_LIMIT = 3;
 
+    /** Cache de las raíces de material (el escaneo de disco cuesta ~1,5 s). */
+    private const ROOTS_CACHE_KEY = 'medios:roots';
+
+    /** TTL de la cache de raíces, en segundos. */
+    private const ROOTS_CACHE_TTL = 60;
+
     /** Ruta del árbol de producción cacheada en la instancia (null = no configurado). */
     private ?string $productionRoot = null;
 
@@ -139,6 +146,21 @@ class MedioCatalogService
 
     /** @var array<string,bool>|null rutas que cubre otro mecanismo de detección */
     private ?array $coveredStoragePaths = null;
+
+    /** @var array<string,list<array<string,mixed>>>|null canales planos por directorio */
+    private ?array $flatChannelsByParent = null;
+
+    /** @var Collection<int,StorageProvider>|null storages que son canal plano */
+    private ?Collection $flatChannelStorages = null;
+
+    /** @var list<array<string,mixed>>|null propuestas de canales planos */
+    private ?array $bootstrapProposals = null;
+
+    /** @var array<string,?string> extensión muestreada por ruta */
+    private array $sampleExtensionCache = [];
+
+    /** @var array<string,?string> prefijo de archivo muestreado por ruta */
+    private array $sampleFilePrefixCache = [];
 
     public function __construct(private readonly MountGuard $mountGuard) {}
 
@@ -171,7 +193,11 @@ class MedioCatalogService
      */
     public function flatChannelStorages(): Collection
     {
-        return StorageProvider::query()
+        if ($this->flatChannelStorages !== null) {
+            return $this->flatChannelStorages;
+        }
+
+        return $this->flatChannelStorages = StorageProvider::query()
             ->where('kind', 'local')
             ->where('enabled', true)
             ->where('is_personal', false)
@@ -269,6 +295,10 @@ class MedioCatalogService
      */
     public function bootstrapProposals(): array
     {
+        if ($this->bootstrapProposals !== null) {
+            return $this->bootstrapProposals;
+        }
+
         $declared = $this->declaredTargets();
         $out = [];
 
@@ -301,7 +331,273 @@ class MedioCatalogService
             ];
         }
 
+        return $this->bootstrapProposals = $out;
+    }
+
+    // ------------------------------------------------------------------
+    // Raíces de material
+    // ------------------------------------------------------------------
+
+    /**
+     * Raíces de material: dónde hay medios y qué falta declarar.
+     *
+     * Hay dos clases de raíz:
+     *
+     *   - el CONTENEDOR declarado (`folder_layout = grouped_by_subfolder`):
+     *     su subárbol lo recorre el escaneo de contenedor, y sus outlets
+     *     cuelgan de él con `subpath`;
+     *   - la RAÍZ DERIVADA: el directorio que agrupa a los canales planos
+     *     de una familia (`Disco_C/television`, `Disco_A/television`…). No
+     *     es un storage y no se crea uno: hacerlo indexaría el árbol
+     *     completo una segunda vez en `files` (~400.000 filas por los cuatro
+     *     directorios de TV).
+     *
+     * Una raíz derivada solo existe si el directorio NO vive dentro del
+     * árbol de un contenedor: las carpetas regionales de un contenedor
+     * (`Disco_H/Emisoras/Cundinamarca`) ya están cubiertas por él.
+     *
+     * El resultado se cachea: recorrer los árboles de los siete
+     * contenedores cuesta ~1,5 s de disco, y la pantalla de administración
+     * no necesita ese cálculo en cada request. `forgetRoots()` lo invalida
+     * cuando se declara o se da de baja un medio.
+     *
+     * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,detectados:int,pendientes:int,pendientes_detalle:list<array<string,mixed>>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
+     */
+    public function roots(): array
+    {
+        return Cache::remember(self::ROOTS_CACHE_KEY, self::ROOTS_CACHE_TTL, function () {
+            $roots = $this->containerRoots();
+
+            foreach ($this->derivedRoots() as $root) {
+                $roots[] = $root;
+            }
+
+            return $roots;
+        });
+    }
+
+    /**
+     * Invalida la cache de raíces.
+     */
+    public function forgetRoots(): void
+    {
+        Cache::forget(self::ROOTS_CACHE_KEY);
+    }
+
+    /**
+     * Raíces que son un storage contenedor.
+     *
+     * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,detectados:int,pendientes:int,pendientes_detalle:list<array<string,mixed>>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
+     */
+    private function containerRoots(): array
+    {
+        $out = [];
+        $flatByParent = $this->flatChannelsByParent();
+
+        foreach (StorageProvider::query()
+            ->where('kind', 'local')
+            ->where('folder_layout', 'grouped_by_subfolder')
+            ->orderBy('name')
+            ->get() as $container) {
+            $base = rtrim((string) $container->base_path, '/');
+            $proposals = $this->detectSubchannels($container);
+
+            // Los canales planos que cuelgan de este mismo directorio son
+            // outlets de la raíz: el escaneo de contenedor los salta (tiene
+            // storage propio) pero el operador los tiene que ver aquí.
+            $planos = $flatByParent[$base] ?? [];
+
+            $todos = array_merge(
+                array_column($proposals, 'media_kind'),
+                array_column($planos, 'media_kind'),
+            );
+
+            // Lo que la raíz ya propone como outlet no es un huérfano: lo
+            // que queda son carpetas con material que no tienen storage.
+            $cubiertos = [];
+
+            foreach ($proposals as $propuesta) {
+                $target = StorageProvider::find($propuesta['target_storage_id']);
+
+                if ($target === null) {
+                    continue;
+                }
+
+                $cubiertos[] = rtrim((string) $target->base_path, '/')
+                    . ($propuesta['target_subpath'] === '' ? '' : '/' . $propuesta['target_subpath']);
+            }
+
+            $out[] = [
+                'clave' => 'contenedor:' . $container->id,
+                'storage_id' => (int) $container->id,
+                'nombre' => (string) $container->name,
+                'base_path' => (string) $container->base_path,
+                'tipos' => array_values(array_unique($todos)),
+                'detectados' => count($proposals) + count($planos),
+                'pendientes' => count(array_filter($proposals, fn (array $p) => ! $p['declared']))
+                    + count(array_filter($planos, fn (array $p) => ! $p['declared'])),
+                'pendientes_detalle' => [],
+                'huerfanos' => $this->orphanChannels($base, $cubiertos),
+                'origen' => 'contenedor',
+            ];
+        }
+
         return $out;
+    }
+
+    /**
+     * Raíces derivadas: directorios que agrupan canales planos.
+     *
+     * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,detectados:int,pendientes:int,pendientes_detalle:list<array<string,mixed>>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
+     */
+    private function derivedRoots(): array
+    {
+        $porPadre = $this->flatChannelsByParent();
+        $contenedores = $this->containerBasePaths();
+        $out = [];
+
+        foreach ($porPadre as $padre => $propuestas) {
+            // Dentro del árbol de un contenedor: ese contenedor ya lo cubre.
+            if ($this->isInsideAny($padre, $contenedores)) {
+                continue;
+            }
+
+            $huerfanos = $this->orphanChannels($padre);
+            $pendientes = array_values(array_filter($propuestas, fn (array $p) => ! $p['declared']));
+
+            $out[] = [
+                'clave' => 'derivada:' . $padre,
+                'storage_id' => null,
+                'nombre' => basename($padre),
+                'base_path' => $padre,
+                'tipos' => array_values(array_unique(array_column($propuestas, 'media_kind'))),
+                'detectados' => count($propuestas),
+                'pendientes' => count($pendientes),
+                'pendientes_detalle' => array_map(fn (array $p) => [
+                    'storage_id' => (int) $p['storage_id'],
+                    'nombre' => (string) $p['name'],
+                    'media_kind' => (string) $p['media_kind'],
+                    'path' => $padre . '/' . basename((string) StorageProvider::find($p['storage_id'])?->base_path),
+                ], $pendientes),
+                'huerfanos' => $huerfanos,
+                'origen' => 'derivada',
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Canales planos agrupados por el directorio que los contiene.
+     *
+     * @return array<string,list<array<string,mixed>>>
+     */
+    private function flatChannelsByParent(): array
+    {
+        if ($this->flatChannelsByParent !== null) {
+            return $this->flatChannelsByParent;
+        }
+
+        $porPadre = [];
+
+        foreach ($this->bootstrapProposals() as $propuesta) {
+            $storage = StorageProvider::find($propuesta['storage_id']);
+            $base = rtrim((string) ($storage?->base_path ?? ''), '/');
+
+            if ($base === '') {
+                continue;
+            }
+
+            $porPadre[dirname($base)][] = $propuesta;
+        }
+
+        return $this->flatChannelsByParent = $porPadre;
+    }
+
+    /**
+     * Carpetas con material de medio que NO son un storage y NO son un
+     * outlet de esta raíz.
+     *
+     * Es el caso de los canales que existen en disco pero no se pueden
+     * declarar: sin storage no hay dónde anclarlos. El sistema NO los crea
+     * —quién ve un storage nuevo es una decisión de negocio— pero los
+     * reporta con su path exacto para que el operador decida.
+     *
+     * @param list<string> $excluded rutas físicas que la raíz ya cubre
+     * @return list<array{nombre:string,path:string}>
+     */
+    private function orphanChannels(string $dir, array $excluded = []): array
+    {
+        if (! is_dir($dir)) {
+            return [];
+        }
+
+        $index = $this->storagePathIndex();
+        $excluded = array_map('strtolower', $excluded);
+        $out = [];
+
+        foreach ($this->childDirectories($dir) as $child) {
+            if ($this->isDenied($child)) {
+                continue;
+            }
+
+            $full = $dir . '/' . $child;
+
+            // Es un storage: no es un huérfano.
+            if (isset($index[strtolower($full)])) {
+                continue;
+            }
+
+            // La raíz ya lo propone como outlet: no es un huérfano.
+            if (in_array(strtolower($full), $excluded, true)) {
+                continue;
+            }
+
+            if (! $this->looksLikeMediaFolder($full)) {
+                continue;
+            }
+
+            $out[] = ['nombre' => $child, 'path' => $full];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Rutas base de los storages contenedor.
+     *
+     * @return array<string,bool>
+     */
+    private function containerBasePaths(): array
+    {
+        return StorageProvider::query()
+            ->where('kind', 'local')
+            ->where('folder_layout', 'grouped_by_subfolder')
+            ->get(['base_path'])
+            ->mapWithKeys(function (StorageProvider $storage) {
+                $base = rtrim((string) $storage->base_path, '/');
+
+                return $base === '' ? [] : [$base => true];
+            })
+            ->all();
+    }
+
+    /**
+     * ¿La ruta está dentro de (o es) alguna de las rutas dadas?
+     *
+     * @param array<string,bool> $paths
+     */
+    private function isInsideAny(string $path, array $paths): bool
+    {
+        $path = rtrim($path, '/');
+
+        foreach (array_keys($paths) as $base) {
+            if ($path === $base || str_starts_with($path . '/', $base . '/')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ------------------------------------------------------------------
@@ -941,6 +1237,21 @@ class MedioCatalogService
      */
     private function sampleFilePrefix(string $channelPath): ?string
     {
+        if (array_key_exists($channelPath, $this->sampleFilePrefixCache)) {
+            return $this->sampleFilePrefixCache[$channelPath];
+        }
+
+        return $this->sampleFilePrefixCache[$channelPath] = $this->readSampleFilePrefix($channelPath);
+    }
+
+    /**
+     * Prefijo del nombre del primer archivo con formato de grabación.
+     *
+     * Devuelve, por ejemplo, `09_la_fm_antioquia` o `tropicanabarranquilla`.
+     * Es la evidencia de qué es cada cosa.
+     */
+    private function readSampleFilePrefix(string $channelPath): ?string
+    {
         if (! is_dir($channelPath)) {
             return null;
         }
@@ -1076,6 +1387,10 @@ class MedioCatalogService
         $medio->activo = true;
         $medio->save();
 
+        // El conteo de pendientes de la pantalla cambia: la cache de raíces
+        // tiene que saberlo.
+        $this->forgetRoots();
+
         return $medio->refresh();
     }
 
@@ -1164,9 +1479,32 @@ class MedioCatalogService
      */
     private function sampleExtension(string $channelPath): ?string
     {
-        if (! is_dir($channelPath)) {
-            return null;
+        if (array_key_exists($channelPath, $this->sampleExtensionCache)) {
+            return $this->sampleExtensionCache[$channelPath];
         }
+
+        return $this->sampleExtensionCache[$channelPath] = $this->readSampleExtension($channelPath);
+    }
+
+    /**
+     * Lee la extensión del primer archivo encontrado en un canal.
+     *
+     * Recorre TRES niveles, en este orden:
+     *
+     *   1. los archivos de las carpetas-día — donde vive el material de
+     *      emisión (`Telecaribe/31102026/telecaribe_31102026_000131.mp4`);
+     *   2. un nivel dentro de la carpeta-día — donde vive el material de
+     *      prensa escaneada (`Espectador/20261120/pdf_paginas_ocr/01.pdf`);
+     *   3. los archivos sueltos en la raíz del outlet — el layout de prensa
+     *      sin carpeta-día (`Opinion/Opinion_20261118.pdf`).
+     *
+     * El orden importa: el nivel 1 es el que define TV y radio, y se
+     * consulta primero para no cambiar el comportamiento que ya funciona.
+     * Los niveles 2 y 3 son los que hacen visible la prensa, cuyo material
+     * nunca cuelga directamente de una carpeta-día.
+     */
+    private function readSampleExtension(string $channelPath): ?string
+    {
 
         $days = array_values(array_filter(
             $this->childDirectories($channelPath),
