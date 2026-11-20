@@ -91,6 +91,41 @@ class MedioCatalogService
         'mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga', 'opus', 'wma', 'amr',
     ];
 
+    /**
+     * Extensiones que delatan un medio de PRENSA.
+     *
+     * La prensa son diarios y revistas: el material es un PDF del día, las
+     * imágenes del escaneo o el texto plano de la edición. No hay grilla de
+     * emisión, no hay cadencia: por eso es un tipo de CATÁLOGO y no de
+     * entrega (ver `Medio::KINDS_SOLICITABLES`).
+     */
+    private const DOCUMENT_EXTENSIONS = [
+        'pdf', 'jpg', 'jpeg', 'png', 'txt', 'doc', 'docx',
+    ];
+
+    /**
+     * Segmentos de ruta que NO son material de emisión.
+     *
+     * `Aplicaciones` guarda los scripts de emisión, la documentación, los
+     * tutoriales, la carpeta `99_Multimedia` y la configuración de los
+     * puntuales: es software y soporte, no material que la plataforma emite
+     * o cataloga. El proyecto ya lo clasifica así en
+     * `BackupMappingService::EXCLUDED_PATH_SEGMENTS`.
+     *
+     * Sin esta exclusión, `Aplicaciones/Radios/scripts/Puntuales/Puntual_conf`
+     * (que tiene `Puntual_01.txt`, `Readme.md`) entraría al catálogo como
+     * medio de prensa.
+     */
+    private const EXCLUDED_MEDIA_SEGMENTS = ['Aplicaciones'];
+
+    /**
+     * Cuántas carpetas-día se muestrean por outlet.
+     *
+     * Acota el costo del escaneo: un outlet con 20 días solo necesita que
+     * uno muestre su material para saber de qué familia es.
+     */
+    private const SAMPLE_DAY_LIMIT = 3;
+
     /** Ruta del árbol de producción cacheada en la instancia (null = no configurado). */
     private ?string $productionRoot = null;
 
@@ -105,18 +140,24 @@ class MedioCatalogService
 
     /**
      * Storages que son un canal plano: sus carpetas-día cuelgan
-     * DIRECTAMENTE del `base_path`.
+     * DIRECTAMENTE del `base_path`, o su material documental cuelga
+     * directamente de la raíz.
      *
      * Es una prueba ESTRUCTURAL, no de nombre: el árbol de producción
      * (`30 Television Bk`) tiene carpetas de canal y no días, así que no
-     * entra; la prensa y las aplicaciones tampoco. Y evita por completo
-     * agregar `mime_type` sobre 1,2 M filas de `files` (medido: 18,9 s).
+     * entra; las aplicaciones y la configuración tampoco. Y evita por
+     * completo agregar `mime_type` sobre 1,2 M filas de `files` (medido:
+     * 18,9 s).
      *
      * EXCLUYE el árbol de producción del backup (`Disco_D/backup`): es un
      * maestro DISTINTO del que se sirve el módulo (otra bitrate, otra
      * grilla, 13 días de retención y montaje NFS `hard`), y el design lo
      * descarta explícitamente como fuente. `35 Red Mas BK` (storage 131)
      * cuelga de ese árbol y no puede ser un medio.
+     *
+     * EXCLUYE las rutas bajo `Aplicaciones`: ahí viven los scripts, la
+     * documentación y la configuración de los puntuales, que no son
+     * material de emisión.
      *
      * @return Collection<int,StorageProvider>
      */
@@ -139,11 +180,15 @@ class MedioCatalogService
                     return false;
                 }
 
+                if ($this->isExcludedPath($base)) {
+                    return false;
+                }
+
                 if ($this->mountGuard->isNetworkMountDown($base)) {
                     return false;
                 }
 
-                return $this->hasDayFolders($base);
+                return $this->looksLikeMediaFolder($base);
             })
             ->values();
     }
@@ -230,9 +275,11 @@ class MedioCatalogService
                 $kind = Medio::KIND_RADIO;
             } elseif (in_array($extension, self::VIDEO_EXTENSIONS, true)) {
                 $kind = Medio::KIND_TV;
+            } elseif (in_array($extension, self::DOCUMENT_EXTENSIONS, true)) {
+                $kind = Medio::KIND_PRENSA;
             } else {
-                // No es material de audio ni de video (imágenes, PDF, texto):
-                // no es un medio de TV/Radio.
+                // Material que no es de audio, video ni documento: no es un
+                // medio.
                 continue;
             }
 
@@ -376,6 +423,15 @@ class MedioCatalogService
         $channelPath = rtrim((string) $storage->base_path, '/') . '/' . trim($subpath, '/');
         $proposed = $this->proposeName($subpath, $this->sampleFilePrefix($channelPath));
         [$targetStorageId, $targetSubpath, $isStorage] = $this->resolveTarget($storage, $subpath);
+        $mediaKind = $this->detectKind($storage, $subpath);
+
+        // La prensa no tiene región: la carpeta que agrupa a los outlets es
+        // una categoría editorial (`Revista`), no un departamento. Ponerla
+        // como región haría que el catálogo mostrara "Prensa: Espectador" o
+        // "Revista: Semana", que no significan nada.
+        if ($mediaKind === Medio::KIND_PRENSA) {
+            $proposed['region'] = null;
+        }
 
         return [
             'subpath' => $subpath,
@@ -383,7 +439,7 @@ class MedioCatalogService
             'target_subpath' => $targetSubpath,
             'name' => $proposed['name'],
             'region' => $proposed['region'],
-            'media_kind' => $this->detectKind($storage, $subpath),
+            'media_kind' => $mediaKind,
             'declared' => $declared[$targetStorageId . '|' . $targetSubpath] ?? false,
             'is_storage' => $isStorage,
         ];
@@ -480,7 +536,7 @@ class MedioCatalogService
 
             $childPath = $relative === '' ? $child : $relative . '/' . $child;
 
-            if ($this->hasDayFolders($base . '/' . $childPath)) {
+            if ($this->looksLikeMediaFolder($base . '/' . $childPath)) {
                 $out[] = $this->proposal($storage, $childPath, $declared);
                 continue;
             }
@@ -886,7 +942,7 @@ class MedioCatalogService
     }
 
     /**
-     * Deduce si el canal es de TV o de radio.
+     * Deduce la familia del medio: TV, radio o prensa.
      *
      * La señal primaria es la EXTENSIÓN de un archivo real del canal: el
      * disco es la verdad, y un `.m4a` no es un `.mp4` por mucho que el
@@ -908,6 +964,16 @@ class MedioCatalogService
             if (in_array($extension, self::VIDEO_EXTENSIONS, true)) {
                 return Medio::KIND_TV;
             }
+
+            if (in_array($extension, self::DOCUMENT_EXTENSIONS, true)) {
+                return Medio::KIND_PRENSA;
+            }
+        }
+
+        // Sin archivo que muestre: si la carpeta tiene material documental,
+        // es prensa aunque el archivo no se haya podido leer.
+        if ($this->hasDirectDocuments($channelPath)) {
+            return Medio::KIND_PRENSA;
         }
 
         return $this->dominantKind($storage);
@@ -916,7 +982,19 @@ class MedioCatalogService
     /**
      * Extensión del primer archivo encontrado en un canal.
      *
-     * Recorre las carpetas-día hasta encontrar una con archivos.
+     * Recorre TRES niveles, en este orden:
+     *
+     *   1. los archivos de las carpetas-día — donde vive el material de
+     *      emisión (`Telecaribe/31102026/telecaribe_31102026_000131.mp4`);
+     *   2. un nivel dentro de la carpeta-día — donde vive el material de
+     *      prensa escaneada (`Espectador/20261120/pdf_paginas_ocr/01.pdf`);
+     *   3. los archivos sueltos en la raíz del outlet — el layout de prensa
+     *      sin carpeta-día (`Opinion/Opinion_20261118.pdf`).
+     *
+     * El orden importa: el nivel 1 es el que define TV y radio, y se
+     * consulta primero para no cambiar el comportamiento que ya funciona.
+     * Los niveles 2 y 3 son los que hacen visible la prensa, cuyo material
+     * nunca cuelga directamente de una carpeta-día.
      */
     private function sampleExtension(string $channelPath): ?string
     {
@@ -924,38 +1002,138 @@ class MedioCatalogService
             return null;
         }
 
-        foreach ($this->childDirectories($channelPath) as $day) {
-            if (! preg_match('/^\d{8}$/', $day)) {
-                continue;
-            }
+        $days = array_values(array_filter(
+            $this->childDirectories($channelPath),
+            fn (string $d) => (bool) preg_match('/^\d{8}$/', $d),
+        ));
+        sort($days);
 
+        foreach (array_slice($days, 0, self::SAMPLE_DAY_LIMIT) as $day) {
             $dayPath = $channelPath . '/' . $day;
-            $entries = @scandir($dayPath);
 
-            if ($entries === false) {
-                continue;
+            $extension = $this->firstFileExtension($dayPath);
+
+            if ($extension !== null) {
+                return $extension;
             }
 
-            foreach ($entries as $entry) {
-                if ($entry === '.' || $entry === '..') {
-                    continue;
-                }
+            // Un nivel dentro de la carpeta-día: `imagenes/`, `pdf_paginas_ocr/`.
+            foreach ($this->childDirectories($dayPath) as $sub) {
+                $extension = $this->firstFileExtension($dayPath . '/' . $sub);
 
-                $full = $dayPath . '/' . $entry;
-
-                if (! is_file($full)) {
-                    continue;
-                }
-
-                $extension = strtolower((string) pathinfo($entry, PATHINFO_EXTENSION));
-
-                if ($extension !== '') {
+                if ($extension !== null) {
                     return $extension;
                 }
             }
         }
 
+        // Material suelto en la raíz del outlet: el layout de prensa.
+        return $this->firstFileExtension($channelPath);
+    }
+
+    /**
+     * Extensión del primer archivo de un directorio.
+     */
+    private function firstFileExtension(string $dir): ?string
+    {
+        $entries = @scandir($dir);
+
+        if ($entries === false) {
+            return null;
+        }
+
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+
+            if (! is_file($dir . '/' . $entry)) {
+                continue;
+            }
+
+            $extension = strtolower((string) pathinfo($entry, PATHINFO_EXTENSION));
+
+            if ($extension !== '') {
+                return $extension;
+            }
+        }
+
         return null;
+    }
+
+    /**
+     * ¿La carpeta tiene material documental SUELTO en su raíz?
+     *
+     * Es la prueba del outlet de prensa sin carpeta-día: `Opinion/` tiene
+     * `Opinion_20261118.pdf` y `Opinion_20261118_texto_validacion.pdf` en la
+     * raíz, sin ninguna subcarpeta de día.
+     */
+    private function hasDirectDocuments(string $path): bool
+    {
+        if (! is_dir($path)) {
+            return false;
+        }
+
+        $entries = @scandir($path);
+
+        if ($entries === false) {
+            return false;
+        }
+
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+
+            if (! is_file($path . '/' . $entry)) {
+                continue;
+            }
+
+            if (in_array(strtolower((string) pathinfo($entry, PATHINFO_EXTENSION)), self::DOCUMENT_EXTENSIONS, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * ¿La carpeta parece un medio (de cualquier familia)?
+     *
+     * Dos pruebas, porque el material vive en lugares distintos:
+     *
+     *   - tiene carpetas-día (`DDMMYYYY`): es el layout de TV y radio, y
+     *     también el de prensa escaneada (`Espectador/20261120/`);
+     *   - tiene documentos sueltos en la raíz: es el layout de prensa sin
+     *     carpeta-día (`Opinion/Opinion_20261118.pdf`).
+     *
+     * La segunda prueba es la que hace visible la prensa, y por eso lleva
+     * su propio filtro: la configuración de los puntuales también tiene
+     * `.txt` y `.md` en la raíz y NO es material de emisión.
+     */
+    private function looksLikeMediaFolder(string $path): bool
+    {
+        if ($this->hasDayFolders($path)) {
+            return true;
+        }
+
+        return $this->hasDirectDocuments($path);
+    }
+
+    /**
+     * ¿La ruta vive en una carpeta excluida del catálogo de medios?
+     */
+    private function isExcludedPath(string $path): bool
+    {
+        $normalized = str_replace('\\', '/', $path);
+
+        foreach (self::EXCLUDED_MEDIA_SEGMENTS as $segment) {
+            if (in_array($segment, explode('/', $normalized), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
