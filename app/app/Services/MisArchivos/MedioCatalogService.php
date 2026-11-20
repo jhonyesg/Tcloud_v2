@@ -119,18 +119,26 @@ class MedioCatalogService
     private const EXCLUDED_MEDIA_SEGMENTS = ['Aplicaciones'];
 
     /**
-     * Cuántas carpetas-día se muestrean por outlet.
+     * Cuántas carpetas-día se abren un nivel más adentro al muestrear.
      *
-     * Acota el costo del escaneo: un outlet con 20 días solo necesita que
-     * uno muestre su material para saber de qué familia es.
+     * Acota el costo del nivel anidado (`imagenes/`, `pdf_paginas_ocr/`),
+     * que es el único nivel nuevo. El nivel de las carpetas-día NO se
+     * acota: recorrerlo entero es lo que garantiza que un canal con
+     * carpetas vacías al principio no se pierda del catálogo.
      */
-    private const SAMPLE_DAY_LIMIT = 3;
+    private const SAMPLE_NESTED_DAY_LIMIT = 3;
 
     /** Ruta del árbol de producción cacheada en la instancia (null = no configurado). */
     private ?string $productionRoot = null;
 
     /** ¿La raíz del árbol de producción ya se consultó? */
     private bool $productionRootResolved = false;
+
+    /** @var array<string,StorageProvider>|null índice de storages por ruta normalizada */
+    private ?array $storagePathIndex = null;
+
+    /** @var array<string,bool>|null rutas que cubre otro mecanismo de detección */
+    private ?array $coveredStoragePaths = null;
 
     public function __construct(private readonly MountGuard $mountGuard) {}
 
@@ -448,6 +456,19 @@ class MedioCatalogService
     /**
      * Resuelve el storage donde debe declararse el medio de un sub-canal.
      *
+     * Tres casos, en orden de precisión:
+     *
+     *   1. El outlet ES un storage: ese storage es el dueño de la ruta
+     *      física y de sus filas en `files`. El medio va sobre él, con
+     *      `subpath` vacío.
+     *   2. El outlet está DENTRO de otro storage: ese storage es el dueño
+     *      de la ruta física y el medio va sobre él con la ruta interna
+     *      RELATIVA. Sin este caso, `Revista/Semana` visto desde la raíz
+     *      `Disco_C/Prensa` y `Semana` visto desde la raíz `Revista`
+     *      serían dos medios distintos para la misma carpeta.
+     *   3. Ninguno de los dos: el medio va sobre el contenedor con la ruta
+     *      interna completa.
+     *
      * @return array{0:int,1:string,2:bool} [storage_id, subpath, ¿era storage propio?]
      */
     public function resolveTarget(StorageProvider $container, string $subpath): array
@@ -467,7 +488,137 @@ class MedioCatalogService
             return [$owner->id, '', true];
         }
 
+        $ancestor = $this->owningAncestor($container, $physical);
+
+        if ($ancestor !== null) {
+            return [$ancestor[0], $ancestor[1], false];
+        }
+
         return [$container->id, $subpath, false];
+    }
+
+    /**
+     * Storage que CONTIENE la ruta física, con la ruta interna relativa.
+     *
+     * Busca el ancestro más profundo (el de prefijo más largo) que sea un
+     * storage declarado. Devuelve `[storage_id, ruta_relativa]`.
+     *
+     * Solo se consideran los ancestros que están DENTRO del contenedor: un
+     * ancestro del contenedor no es dueño de lo que hay dentro de él. Si
+     * `Disco_C/Prensa` contiene al storage `Revista`, el outlet `Semana`
+     * que cuelga de `Revista` se declara sobre `Revista` (no sobre
+     * `Disco_C/Prensa`), y `Semana` que cuelga directamente de `Disco_C/Prensa`
+     * se declara sobre `Disco_C/Prensa`.
+     *
+     * @return array{0:int,1:string}|null
+     */
+    private function owningAncestor(StorageProvider $container, string $physical): ?array
+    {
+        $containerBase = strtolower(rtrim((string) $container->base_path, '/'));
+        $normalized = strtolower(rtrim($physical, '/'));
+        $segments = explode('/', $normalized);
+        $index = $this->storagePathIndex();
+
+        // De más largo a más corto: gana el ancestro más específico.
+        for ($i = count($segments) - 1; $i > 0; $i--) {
+            $prefix = implode('/', array_slice($segments, 0, $i));
+
+            if (! str_starts_with($prefix, $containerBase . '/')) {
+                continue;
+            }
+
+            $owner = $index[$prefix] ?? null;
+
+            if ($owner === null || $owner->id === (int) $container->id) {
+                continue;
+            }
+
+            $relative = trim(substr(rtrim($physical, '/'), strlen($prefix)), '/');
+
+            return [$owner->id, $relative];
+        }
+
+        return null;
+    }
+
+    /**
+     * Índice de storages locales por ruta física normalizada.
+     *
+     * Se arma UNA vez por instancia y se reutiliza: la resolución de
+     * destino la consulta por cada outlet detectado.
+     *
+     * @return array<string,StorageProvider>
+     */
+    private function storagePathIndex(): array
+    {
+        if ($this->storagePathIndex !== null) {
+            return $this->storagePathIndex;
+        }
+
+        $this->storagePathIndex = StorageProvider::query()
+            ->where('kind', 'local')
+            ->whereNotNull('base_path')
+            ->get()
+            ->mapWithKeys(function (StorageProvider $storage) {
+                $base = strtolower(rtrim((string) $storage->base_path, '/'));
+
+                if ($base === '') {
+                    return [];
+                }
+
+                return [$base => $storage];
+            })
+            ->all();
+
+        return $this->storagePathIndex;
+    }
+
+    /**
+     * Rutas cuyo contenido lo cubre otro mecanismo de detección.
+     *
+     * Son las rutas que el escaneo de un contenedor NO debe proponer,
+     * porque otro mecanismo ya las proposes con la MISMA identidad:
+     *
+     *   - los contenedores (`folder_layout = grouped_by_subfolder`): su
+     *     subárbol lo recorre su propio escaneo de contenedor;
+     *   - los canales planos con material: los propone el bootstrap.
+     *
+     * Un canal con storage propio pero SIN material (carpetas de día
+     * vacías) NO está en este conjunto: nadie más lo propone, y saltarlo
+     * lo haría desaparecer del catálogo.
+     *
+     * @return array<string,bool> ruta normalizada => true
+     */
+    private function coveredStoragePaths(): array
+    {
+        if ($this->coveredStoragePaths !== null) {
+            return $this->coveredStoragePaths;
+        }
+
+        $covered = [];
+
+        foreach (StorageProvider::query()
+            ->where('kind', 'local')
+            ->where('folder_layout', 'grouped_by_subfolder')
+            ->get() as $storage) {
+            $base = strtolower(rtrim((string) $storage->base_path, '/'));
+
+            if ($base !== '') {
+                $covered[$base] = true;
+            }
+        }
+
+        foreach ($this->flatChannelStorages() as $storage) {
+            $base = rtrim((string) $storage->base_path, '/');
+
+            if ($base === '' || $this->sampleExtension($base) === null) {
+                continue;
+            }
+
+            $covered[strtolower($base)] = true;
+        }
+
+        return $this->coveredStoragePaths = $covered;
     }
 
     /**
@@ -506,7 +657,7 @@ class MedioCatalogService
         $declared = $this->declaredTargets();
         $out = [];
 
-        $this->collectChannels($storage, $base, '', 1, $declared, $out);
+        $this->collectChannels($storage, $base, '', 1, $declared, $out, $this->coveredStoragePaths());
 
         return $out;
     }
@@ -515,6 +666,7 @@ class MedioCatalogService
      * Recorre un nivel del contenedor y acumula los canales que encuentre.
      *
      * @param array<string,bool> $declared
+     * @param array<string,bool> $coveredPaths rutas que cubre otro mecanismo
      * @param list<array{subpath:string,target_storage_id:int,target_subpath:string,name:string,region:?string,media_kind:string,declared:bool,is_storage:bool}> $out
      */
     private function collectChannels(
@@ -524,6 +676,7 @@ class MedioCatalogService
         int $depth,
         array $declared,
         array &$out,
+        array $coveredPaths = [],
     ): void {
         if ($depth > self::MAX_DEPTH) {
             return;
@@ -535,15 +688,23 @@ class MedioCatalogService
             }
 
             $childPath = $relative === '' ? $child : $relative . '/' . $child;
+            $childFull = $base . '/' . $childPath;
 
-            if ($this->looksLikeMediaFolder($base . '/' . $childPath)) {
+            // El subárbol lo cubre otro mecanismo (su propio escaneo de
+            // contenedor o el bootstrap de canales planos). Proponerlo desde
+            // acá daría una segunda identidad para la misma carpeta física.
+            if (isset($coveredPaths[strtolower($childFull)])) {
+                continue;
+            }
+
+            if ($this->looksLikeMediaFolder($childFull)) {
                 $out[] = $this->proposal($storage, $childPath, $declared);
                 continue;
             }
 
             // No es un canal: puede ser una región o una familia de
             // variantes. Se sigue bajando.
-            $this->collectChannels($storage, $base, $childPath, $depth + 1, $declared, $out);
+            $this->collectChannels($storage, $base, $childPath, $depth + 1, $declared, $out, $coveredPaths);
         }
     }
 
@@ -1008,7 +1169,13 @@ class MedioCatalogService
         ));
         sort($days);
 
-        foreach (array_slice($days, 0, self::SAMPLE_DAY_LIMIT) as $day) {
+        // Las carpetas-día se recorren TODAS, en orden: un canal puede tener
+        // carpetas vacías al principio (las crea el grabador por adelantado)
+        // y material solo en las últimas. Cortar el recorrido perdería el
+        // canal entero del catálogo.
+        $nestedExamined = 0;
+
+        foreach ($days as $day) {
             $dayPath = $channelPath . '/' . $day;
 
             $extension = $this->firstFileExtension($dayPath);
@@ -1017,13 +1184,20 @@ class MedioCatalogService
                 return $extension;
             }
 
-            // Un nivel dentro de la carpeta-día: `imagenes/`, `pdf_paginas_ocr/`.
-            foreach ($this->childDirectories($dayPath) as $sub) {
-                $extension = $this->firstFileExtension($dayPath . '/' . $sub);
+            // Un nivel dentro de la carpeta-día: `imagenes/`,
+            // `pdf_paginas_ocr/`. Este nivel es más caro de recorrer (una
+            // lista por subcarpeta), así que se acota a las primeras
+            // carpetas-día que lo tienen.
+            if ($nestedExamined < self::SAMPLE_NESTED_DAY_LIMIT) {
+                foreach ($this->childDirectories($dayPath) as $sub) {
+                    $extension = $this->firstFileExtension($dayPath . '/' . $sub);
 
-                if ($extension !== null) {
-                    return $extension;
+                    if ($extension !== null) {
+                        return $extension;
+                    }
                 }
+
+                $nestedExamined++;
             }
         }
 
@@ -1033,6 +1207,12 @@ class MedioCatalogService
 
     /**
      * Extensión del primer archivo de un directorio.
+     *
+     * Los archivos OCULTOS se ignoran: un rsync o un backup en curso deja
+     * archivos `.fuse_hidden*` en el directorio, y `pathinfo` de ese nombre
+     * devuelve una extensión de adorno (`fuse_hidden00030577000000a9`) que
+     * no corresponde a ningún formato real. Con esos archivos primero, la
+     * muestra del canal no encontraba su material.
      */
     private function firstFileExtension(string $dir): ?string
     {
@@ -1043,7 +1223,7 @@ class MedioCatalogService
         }
 
         foreach ($entries as $entry) {
-            if ($entry === '.' || $entry === '..') {
+            if ($entry === '' || $entry[0] === '.') {
                 continue;
             }
 
@@ -1081,7 +1261,7 @@ class MedioCatalogService
         }
 
         foreach ($entries as $entry) {
-            if ($entry === '.' || $entry === '..') {
+            if ($entry === '' || $entry[0] === '.') {
                 continue;
             }
 

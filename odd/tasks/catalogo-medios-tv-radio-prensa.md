@@ -73,7 +73,7 @@
 ## Tasks
 
 - [x] **T1 — Esquema y modelo: `prensa` en `medios`** (S3, S4) — inline — done — commit: 1e1fcbd0 — evidence: migración aplicada (CHECK = tv/radio/prensa), rollback verificado deja el CHECK en (tv/radio) y la re-aplicación lo restaura; Medio::KINDS incluye prensa y scopeSolicitables() la excluye — risk: item 1 (migración de esquema sobre datos; reversible, no reescribe filas)
-- [ ] **T2 — Detección: clasificación por extensión y muestreo en tres niveles** (S5) — inline — pending — commit: - — evidence: - — risk: item 6 (ningún test detectaría que un outlet dejó de detectarse)
+- [x] **T2 — Detección: clasificación por extensión y muestreo en tres niveles** (S5) — inline — done — commit: 5c52697b — evidence: 132 propuestas en producción: 34 TV, 89 radio, 9 prensa (Espectador, Nación, Opinión, El País, Portafolio, Publimetros, QHB Manizales, Tiempo, QHB Medellín); los 123 TV/radio siguen declarados (0 sin declarar) → sin regresión — risk: item 6 (ningún test detectaría que un outlet dejó de detectarse)
 - [ ] **T3 — Anti-duplicidad y resolución del destino del medio** (S6) — inline — pending — commit: - — evidence: - — risk: item 6 (una regresión duplicaría medios sin romper ningún test previo)
 - [ ] **T4 — Blindaje: la prensa no es solicitable** (S4) — inline — pending — commit: - — evidence: - — risk: item 2 (seguridad: decide qué medios puede pedir el cliente)
 - [ ] **T5 — Raíces por mapear: contenedores, derivadas de TV y huérfanos** (S7) — inline — pending — commit: - — evidence: - — risk: item 3 (el contrato de `availableFor()` lo consumen el controller y el servicio)
