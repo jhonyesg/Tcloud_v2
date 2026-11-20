@@ -244,6 +244,19 @@ class SolicitudPuntualController extends Controller
             return response()->json(['error' => 'El medio no existe.'], 404);
         }
 
+        // El listado de días es un oráculo: aunque solo devuelva fechas,
+        // confirma qué días tiene material el medio. Y el `medio_id` se
+        // puede adivinar, así que el medio tiene que ser pedible por este
+        // usuario.
+        try {
+            $this->solicitudes->assertMedioSolicitable($user, $medio);
+        } catch (PuntualRequestException $e) {
+            return response()->json([
+                'error' => $e->getMessage(),
+                'code' => $e->errorCode,
+            ], $e->status);
+        }
+
         return response()->json([
             'dias' => $this->resolverDias($medio),
         ]);

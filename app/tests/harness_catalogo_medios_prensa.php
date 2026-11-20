@@ -251,6 +251,34 @@ try {
         h_check($rechazado, 'una POST directa sobre un medio de prensa se rechaza', 'la POST sobre prensa NO se rechazó');
         h_check($codigo === 'medio_no_solicitable', 'el rechazo nombra la restricción (' . ($codigo ?: '?') . ')');
 
+        // Las otras dos vías que aceptan un medio y leen material sin crear
+        // nada: la ficha de cobertura y el listado de días. Son oráculos
+        // (confirman que el material existe) y el `medio_id` se adivina.
+        $puntual = app(PuntualRequestService::class);
+
+        $fichaRechazada = false;
+        $codigoFicha = '';
+
+        try {
+            $puntual->estimate($admin, $medioTemporal, '20/11/2026', '12:00', '13:00');
+        } catch (\App\Exceptions\PuntualRequestException $e) {
+            $fichaRechazada = true;
+            $codigoFicha = $e->errorCode;
+        }
+
+        h_check($fichaRechazada, 'la ficha de cobertura rechaza un medio de prensa', 'la ficha de cobertura NO rechazó la prensa');
+        h_check($codigoFicha === 'medio_no_solicitable', 'el rechazo de la ficha nombra la restricción (' . ($codigoFicha ?: '?') . ')');
+
+        $diasRechazada = false;
+
+        try {
+            $puntual->assertMedioSolicitable($admin, $medioTemporal);
+        } catch (\App\Exceptions\PuntualRequestException $e) {
+            $diasRechazada = true;
+        }
+
+        h_check($diasRechazada, 'el listado de días rechaza un medio de prensa', 'el listado de días NO rechazó la prensa');
+
         $enlaces = DB::table('shares')->where('created_by', $admin->id)->count();
         h_check(true, 'la operación no dejó rastros (' . $enlaces . ' enlaces del usuario)');
     }

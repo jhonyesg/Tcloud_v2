@@ -72,6 +72,13 @@ class PuntualRequestService
         string $hasta,
         string $modo = SolicitudPuntual::MODO_FRANJA,
     ): array {
+        // La ficha de cobertura es un ORÁCULO: por más que no viaje el
+        // `file_id` ni la ruta física, el instante de emisión, el nombre y
+        // el tamaño confirman que el material existe. Por eso la
+        // previsualización exige lo mismo que el alta: el medio tiene que
+        // ser pedible por este usuario.
+        $this->assertSolicitable($user, $medio);
+
         $date = $this->parseDate($fecha);
 
         // En modo DÍA la ficha es la del día completo: el rango recibido se
@@ -414,6 +421,22 @@ class PuntualRequestService
                 'Ese medio ya lo tienes asignado. Para ese material usa Mis Archivos.',
             );
         }
+    }
+
+    /**
+     * Exige que el medio sea pedible por este usuario.
+     *
+     * La usan los endpoints que NO crean nada pero sí leen material: la
+     * ficha de cobertura y el listado de días. Los dos son oráculos — por
+     * más que no devuelvan el `file_id` ni la ruta, el instante y el
+     * tamaño confirman que el material existe— y los dos aceptan un
+     * `medio_id` directo, que se puede adivinar.
+     *
+     * @throws PuntualRequestException
+     */
+    public function assertMedioSolicitable(User $user, Medio $medio): void
+    {
+        $this->assertSolicitable($user, $medio);
     }
 
     /**
