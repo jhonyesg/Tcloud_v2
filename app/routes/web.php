@@ -55,7 +55,7 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->group(function () {
     Route::post('/backups/{storage}/repair', [App\Http\Controllers\Admin\BackupMappingController::class, 'repairPath'])->whereNumber('storage')->name('admin.backups.repair');
     Route::delete('/backups/{storage}', [App\Http\Controllers\Admin\BackupMappingController::class, 'destroy'])->whereNumber('storage')->name('admin.backups.destroy');
 
-    // Catalogo de medios de TV y Radio (solicitud puntual).
+    // Catalogo de medios (TV, Radio y Prensa).
     // Configuracion de ADMINISTRACION: el cliente ve el complemento de lo
     // que no tiene asignado, nunca esta pantalla.
     Route::get('/medios', [App\Http\Controllers\Admin\MedioController::class, 'index'])->name('admin.medios.index');

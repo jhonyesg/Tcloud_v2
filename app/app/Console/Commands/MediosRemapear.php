@@ -7,17 +7,21 @@ use App\Services\MisArchivos\MedioCatalogService;
 use Illuminate\Console\Command;
 
 /**
- * Da de alta los sub-canales de los contenedores Emisoras 01/02/03/04.
+ * Da de alta los outlets de un contenedor de medios.
  *
  * QUÉ HACE: recorre un storage contenedor (`folder_layout =
- * 'grouped_by_subfolder'`: `01 Emisoras 01`, `02 Emisoras 01 Reg`,
- * `05 Emisoras 04`, `06 Emisoras 05`, `04 Emisoras 03`) y propone un medio
- * por cada canal que encuentre dentro.
+ * 'grouped_by_subfolder'`: los cinco contenedores Emisoras de radio, más
+ * `Diarios` y `Revistas` de prensa) y propone un medio por cada outlet que
+ * encuentre dentro.
  *
- * Un canal es una carpeta cuyas subcarpetas directas son días `DDMMYYYY`.
- * El recorrido baja hasta 3 niveles porque los layouts reales son de 1
- * (`Radios/Bogota/CANDELA`), 2 (`RD1/Antioquia/BLU`) y 3 niveles
- * (`Radios/Bogota/TROPICANA_REGIONAL/barranquilla`).
+ * Un outlet de TV o radio es una carpeta cuyas subcarpetas directas son
+ * días `DDMMYYYY`. El recorrido baja hasta 3 niveles porque los layouts
+ * reales son de 1 (`Radios/Bogota/CANDELA`), 2 (`RD1/Antioquia/BLU`) y 3
+ * niveles (`Radios/Bogota/TROPICANA_REGIONAL/barranquilla`).
+ *
+ * Un outlet de PRENSA no siempre tiene carpeta-día: `Opinion/` solo tiene
+ * el PDF del día en la raíz. Por eso la prueba es "tiene carpetas-día O
+ * documentos sueltos".
  *
  * DESTINO DEL MEDIO: si el canal YA tiene un storage propio, el medio se
  * declara sobre ese storage con `subpath` vacío — ese storage es el dueño
@@ -38,7 +42,7 @@ class MediosRemapear extends Command
                             {--apply : Escribe los medios declarados}
                             {--yes : No pedir confirmación}';
 
-    protected $description = 'Declara los sub-canales de los contenedores Emisoras como medios del catálogo.';
+    protected $description = 'Declara los outlets de un contenedor (radio o prensa) como medios del catálogo.';
 
     public function handle(MedioCatalogService $catalog): int
     {

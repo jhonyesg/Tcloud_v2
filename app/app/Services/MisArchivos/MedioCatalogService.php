@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Catálogo de medios de TV y Radio: qué medios existen, cuáles puede pedir
+ * Catálogo de medios (TV, Radio y Prensa): qué medios existen, cuáles puede pedir
  * cada usuario y cómo se detectan los sub-canales de los contenedores
  * Emisoras 01/02/03/04.
  *

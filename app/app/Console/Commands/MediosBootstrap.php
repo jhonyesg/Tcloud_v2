@@ -11,8 +11,8 @@ use Illuminate\Console\Command;
  *
  * QUÉ HACE: por cada storage local cuyas carpetas-día cuelgan DIRECTAMENTE
  * del `base_path`, propone un medio con `subpath` vacío (el storage ES el
- * canal). El tipo (TV o radio) se deduce de la extensión de un archivo real
- * del canal, leyendo el DISCO.
+ * canal). El tipo (TV, radio o prensa) se deduce de la extensión de un
+ * archivo real del canal, leyendo el DISCO.
  *
  * POR QUÉ NO SE USA `mime_type` DE `files`: agregar el mime sobre 1,2 M
  * filas tarda 18,9 s (medido el 2026-11-18). La prueba es estructural —
@@ -31,7 +31,7 @@ class MediosBootstrap extends Command
                             {--apply : Escribe los medios declarados}
                             {--yes : No pedir confirmación}';
 
-    protected $description = 'Siembra el catálogo de medios con los canales planos (TV y Radio).';
+    protected $description = 'Siembra el catálogo de medios con los canales planos (TV, Radio y Prensa).';
 
     public function handle(MedioCatalogService $catalog): int
     {

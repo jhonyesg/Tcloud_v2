@@ -12,7 +12,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 /**
- * Administración del catálogo de medios de TV y Radio.
+ * Administración del catálogo de medios: TV, Radio y Prensa.
  *
  * Esta es la superficie de ADMINISTRACIÓN para dar de alta los canales que
  * el cliente puede pedir en el módulo "Solicitud Puntual". El cliente nunca
