@@ -208,18 +208,3 @@ La ruta del módulo SHALL permanecer estable ante el cambio de nombre.
 
 - **WHEN** el administrador abre el panel lateral en la sección de administración
 - **THEN** la entrada que enlaza al catálogo se etiqueta "Catálogo de medios"
-
-### Requirement: El administrador puede dar de alta un medio suelto
-
-La pantalla de administración de medios SHALL ofrecer una acción de alta manual que declare un medio a partir de un storage declarado y una ruta interna, con nombre y tipo editables. La acción SHALL usar las mismas validaciones que el remapeo.
-
-#### Scenario: Alta manual de un outlet pendiente
-
-- **WHEN** el administrador declara el outlet `Patria` sobre el storage `Diarios` con la ruta interna `Patria`
-- **THEN** el medio queda declarado con tipo `prensa` y nombre `Patria`
-- **AND** no se crea ningún storage ni se altera ninguna fila de `files`
-
-#### Scenario: El alta manual rechaza un storage inexistente
-
-- **WHEN** el administrador intenta dar de alta un medio sobre un storage que no existe
-- **THEN** la acción es rechazada con un error que nombra el storage inexistente

@@ -52,6 +52,7 @@ class MedioController extends Controller
 
         return view('admin.medios', [
             'medios' => $medios,
+            'mediosJson' => $this->serializeMany($medios),
             'roots' => $roots,
             'containers' => $this->containersFrom($roots),
             'families' => $this->families(),
@@ -60,6 +61,23 @@ class MedioController extends Controller
             'kinds' => Medio::KINDS,
             'totalMedios' => Medio::query()->count(),
         ]);
+    }
+
+    /**
+     * @param \Illuminate\Support\Collection<int,Medio> $medios
+     * @return list<array<string,mixed>>
+     */
+    private function serializeMany($medios): array
+    {
+        return $medios->map(fn (Medio $m) => [
+            'id' => (int) $m->id,
+            'name' => (string) $m->name,
+            'region' => $m->region,
+            'media_kind' => (string) $m->media_kind,
+            'subpath' => (string) $m->subpath,
+            'activo' => (bool) $m->activo,
+            'storage' => ['name' => (string) ($m->storage?->name ?? '')],
+        ])->values()->all();
     }
 
     /**
