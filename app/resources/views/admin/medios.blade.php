@@ -56,12 +56,21 @@
         </div>
     </div>
 
-    <!-- Raíces por mapear -->
+    <!-- Raíces por mapear: panel plegable, encogido por defecto -->
     <div class="mb-6">
-        <h2 class="text-sm font-semibold text-slate-500 uppercase tracking-wider mb-3">Raíces por mapear</h2>
+        <button type="button" @click="raicesAbierto = !raicesAbierto"
+                :aria-expanded="raicesAbierto ? 'true' : 'false'"
+                class="w-full flex items-center gap-3 text-left px-1 py-1.5 rounded-lg hover:bg-slate-50 transition-colors">
+            <i class="fas fa-chevron-down text-xs text-slate-400 transition-transform duration-200"
+               :class="raicesAbierto ? 'rotate-180' : ''"></i>
+            <h2 class="text-sm font-semibold text-slate-500 uppercase tracking-wider">Raíces por mapear</h2>
+            <span class="text-xs text-slate-400"
+                  x-text="visibleRoots.length + (visibleRoots.length === 1 ? ' raíz' : ' raíces') + (pendientesVisibles > 0 ? ' · ' + pendientesVisibles + ' pendientes' : ' · todo al día')"></span>
+        </button>
 
-        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            <template x-for="r in visibleRoots" :key="r.clave">
+        <div x-show="raicesAbierto" x-transition.opacity.duration.200ms class="pt-3">
+            <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                <template x-for="r in visibleRoots" :key="r.clave">
                 <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
@@ -115,11 +124,12 @@
                     </div>
                 </div>
             </template>
-        </div>
+            </div>
 
-        <p x-show="visibleRoots.length === 0" class="text-sm text-slate-400">
-            No hay raíces de esa familia.
-        </p>
+            <p x-show="visibleRoots.length === 0" class="text-sm text-slate-400">
+                No hay raíces de esa familia.
+            </p>
+        </div>
     </div>
 
     <!-- Medios declarados -->
@@ -372,6 +382,10 @@ function mediosAdmin() {
         applying: false,
         declaring: false,
 
+        // El bloque de raíces arranca ENCOGIDO: la pantalla se lee de un
+        // vistazo y las raíces se despliegan cuando hacen falta.
+        raicesAbierto: false,
+
         // Orden y paginación de la tabla de medios declarados.
         sort: 'name',
         dir: 'asc',
@@ -516,6 +530,14 @@ function mediosAdmin() {
             if (!this.kind) return this.roots;
 
             return this.roots.filter(r => (r.tipos ?? []).includes(this.kind));
+        },
+
+        /**
+         * Pendientes de la familia seleccionada: lo que el título del panel
+         * muestra aunque esté encogido.
+         */
+        get pendientesVisibles() {
+            return this.visibleRoots.reduce((total, r) => total + (r.pendientes ?? 0), 0);
         },
 
         init() {

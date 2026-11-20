@@ -479,6 +479,13 @@ try {
     h_check(substr_count($body, 'fa-chevron-left') === 2, 'hay navegación de páginas arriba y abajo');
     h_check(substr_count($body, 'Buscar medio') === 2, 'el cuadro de búsqueda acompaña a la navegación en los dos paneles');
 
+    // El bloque de raíces es un panel plegable, encogido por defecto.
+    h_check(str_contains($body, 'raicesAbierto: false'), 'el bloque de raíces arranca encogido');
+    h_check(str_contains($body, 'raicesAbierto = !raicesAbierto'), 'el bloque de raíces se puede plegar y desplegar');
+    h_check(str_contains($body, 'x-show="raicesAbierto"'), 'el contenido de las raíces se muestra solo cuando el panel está abierto');
+    h_check(str_contains($body, 'pendientesVisibles'), 'el título del panel muestra los pendientes aunque esté encogido');
+    h_check(str_contains($body, 'aria-expanded'), 'el botón del panel declara su estado para los lectores de pantalla');
+
     $json = $dispatch('GET', '/admin/medios');
     $data = json_decode($json->getContent(), true);
 
