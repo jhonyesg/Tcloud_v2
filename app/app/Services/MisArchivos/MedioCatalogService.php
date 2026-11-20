@@ -129,11 +129,18 @@ class MedioCatalogService
      */
     private const SAMPLE_NESTED_DAY_LIMIT = 3;
 
-    /** Cache de las raíces de material (el escaneo de disco cuesta ~1,5 s). */
-    private const ROOTS_CACHE_KEY = 'medios:roots';
+    /**
+     * Cache del ESCANEO de las raíces (qué outlets hay en disco).
+     *
+     * Es lo caro —recorrer los árboles de los siete contenedores y las
+     * raíces derivadas cuesta ~1 s de disco— y el material no cambia
+     * seguido. Los CONTEO no van aquí: se calculan frescos contra la
+     * tabla `medios`, así el operador nunca ve un número viejo.
+     */
+    private const ROOTS_SCAN_CACHE_KEY = 'medios:roots:scan';
 
-    /** TTL de la cache de raíces, en segundos. */
-    private const ROOTS_CACHE_TTL = 60;
+    /** TTL del escaneo de raíces, en segundos. */
+    private const ROOTS_SCAN_TTL = 1800;
 
     /** Ruta del árbol de producción cacheada en la instancia (null = no configurado). */
     private ?string $productionRoot = null;
@@ -143,6 +150,12 @@ class MedioCatalogService
 
     /** @var array<string,StorageProvider>|null índice de storages por ruta normalizada */
     private ?array $storagePathIndex = null;
+
+    /** @var array<int,StorageProvider>|null storages locales por id */
+    private ?array $storagesById = null;
+
+    /** @var array<string,bool>|null medios declarados, por «storage_id|subpath» */
+    private ?array $declaredTargets = null;
 
     /** @var array<string,bool>|null rutas que cubre otro mecanismo de detección */
     private ?array $coveredStoragePaths = null;
@@ -327,7 +340,7 @@ class MedioCatalogService
                 'name' => Utf8::repair((string) $storage->name),
                 'region' => null,
                 'media_kind' => $kind,
-                'declared' => $declared[$storage->id . '|'] ?? false,
+                'declared' => isset($declared[$storage->id . '|']),
             ];
         }
 
@@ -356,32 +369,156 @@ class MedioCatalogService
      * árbol de un contenedor: las carpetas regionales de un contenedor
      * (`Disco_H/Emisoras/Cundinamarca`) ya están cubiertas por él.
      *
-     * El resultado se cachea: recorrer los árboles de los siete
-     * contenedores cuesta ~1,5 s de disco, y la pantalla de administración
-     * no necesita ese cálculo en cada request. `forgetRoots()` lo invalida
-     * cuando se declara o se da de baja un medio.
+     * LA CACHE ESTÁ PARTIDA EN DOS, y esa es la clave del rendimiento:
+     *
+     *   - el ESCANEO (qué outlets hay en disco, de qué familia y qué
+     *     carpetas quedan huérfanas) es lo caro: ~1 s de disco. Va cacheado
+     *     con TTL largo, porque el material no cambia seguido.
+     *   - los CONTEO (cuántos están declarados y cuántos pendientes) se
+     *     calculan FRESCOS contra la tabla `medios`, que es una consulta
+     *     de milisegundos. Así el número que ve el operador nunca está
+     *     viejo, aunque el escaneo sí lo esté.
+     *
+     * `forgetRoots()` invalida el escaneo cuando cambia el terreno (se da de
+     * alta un storage, se renombra, se deshabilita).
      *
      * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,detectados:int,pendientes:int,pendientes_detalle:list<array<string,mixed>>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
      */
     public function roots(): array
     {
-        return Cache::remember(self::ROOTS_CACHE_KEY, self::ROOTS_CACHE_TTL, function () {
-            $roots = $this->containerRoots();
+        $scan = $this->rootsScan();
+        $declarados = $this->declaredTargets();
 
-            foreach ($this->derivedRoots() as $root) {
-                $roots[] = $root;
+        $out = [];
+
+        foreach ($scan as $root) {
+            $pendientes = 0;
+
+            foreach ($root['outlets'] as $outlet) {
+                if (! isset($declarados[$outlet[0] . '|' . $outlet[1]])) {
+                    $pendientes++;
+                }
             }
 
-            return $roots;
-        });
+            $out[] = [
+                'clave' => $root['clave'],
+                'storage_id' => $root['storage_id'],
+                'nombre' => $root['nombre'],
+                'base_path' => $root['base_path'],
+                'tipos' => $root['tipos'],
+                'detectados' => count($root['outlets']),
+                'pendientes' => $pendientes,
+                'pendientes_detalle' => $this->pendientesDetalle($root),
+                'huerfanos' => $root['huerfanos'],
+                'origen' => $root['origen'],
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * El escaneo de las raíces: qué outlets hay en disco.
+     *
+     * Cacheado con TTL largo porque es lo caro (~1 s de disco, y hasta
+     * decenas de segundos cuando los contenedores están en NFS hard) y el
+     * material no cambia seguido.
+     *
+     * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,outlets:list<array{0:int,1:string}>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
+     */
+    private function rootsScan(): array
+    {
+        return Cache::remember(self::ROOTS_SCAN_CACHE_KEY, self::ROOTS_SCAN_TTL, fn () => $this->scanRoots());
+    }
+
+    /**
+     * Calcula el escaneo de las raíces (toca el disco).
+     *
+     * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,outlets:list<array{0:int,1:string}>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
+     */
+    public function scanRoots(): array
+    {
+        $roots = $this->containerRoots();
+
+        foreach ($this->derivedRoots() as $root) {
+            $roots[] = $root;
+        }
+
+        return $roots;
+    }
+
+    /**
+     * Recalcula el escaneo y publica la cache.
+     *
+     * Lo llama el comando `medios:refresh-roots`, que corre en background:
+     * dos de los contenedores están en NFS **hard**, donde un `scandir()`
+     * no falla sino que ESPERA, y la pantalla de administración no puede
+     * pagar eso.
+     *
+     * @return list<array<string,mixed>>|null
+     */
+    public function refreshRoots(): ?array
+    {
+        $scan = $this->scanRoots();
+
+        Cache::put(self::ROOTS_SCAN_CACHE_KEY, $scan, self::ROOTS_SCAN_TTL);
+
+        return $scan;
+    }
+
+    /**
+     * Detalle de los outlets pendientes de una raíz derivada.
+     *
+     * Solo las derivadas lo necesitan: en un contenedor, el botón "Remapear"
+     * abre la previsualización que ya los lista.
+     *
+     * @param array<string,mixed> $root
+     * @return list<array<string,mixed>>
+     */
+    private function pendientesDetalle(array $root): array
+    {
+        if (($root['origen'] ?? '') !== 'derivada') {
+            return [];
+        }
+
+        $declarados = $this->declaredTargets();
+        $storages = $this->storagesById();
+        $out = [];
+
+        foreach ($root['outlets'] as $outlet) {
+            [$storageId, $subpath] = $outlet;
+
+            if (isset($declarados[$storageId . '|' . $subpath])) {
+                continue;
+            }
+
+            $storage = $storages[$storageId] ?? null;
+
+            if ($storage === null) {
+                continue;
+            }
+
+            $out[] = [
+                'storage_id' => (int) $storageId,
+                'nombre' => (string) $storage->name,
+                'media_kind' => (string) ($root['tipos'][0] ?? Medio::KIND_TV),
+                'path' => rtrim((string) $storage->base_path, '/'),
+            ];
+        }
+
+        return $out;
     }
 
     /**
      * Invalida la cache de raíces.
+     *
+     * Se llama cuando cambia el terreno: se declara o se da de baja un
+     * medio, y también cuando se crea, renombra o deshabilita un storage
+     * (eso cambia qué raíces hay y qué carpetas quedan huérfanas).
      */
     public function forgetRoots(): void
     {
-        Cache::forget(self::ROOTS_CACHE_KEY);
+        Cache::forget(self::ROOTS_SCAN_CACHE_KEY);
     }
 
     /**
@@ -415,9 +552,10 @@ class MedioCatalogService
             // Lo que la raíz ya propone como outlet no es un huérfano: lo
             // que queda son carpetas con material que no tienen storage.
             $cubiertos = [];
+            $storages = $this->storagesById();
 
             foreach ($proposals as $propuesta) {
-                $target = StorageProvider::find($propuesta['target_storage_id']);
+                $target = $storages[$propuesta['target_storage_id']] ?? null;
 
                 if ($target === null) {
                     continue;
@@ -433,10 +571,16 @@ class MedioCatalogService
                 'nombre' => (string) $container->name,
                 'base_path' => (string) $container->base_path,
                 'tipos' => array_values(array_unique($todos)),
-                'detectados' => count($proposals) + count($planos),
-                'pendientes' => count(array_filter($proposals, fn (array $p) => ! $p['declared']))
-                    + count(array_filter($planos, fn (array $p) => ! $p['declared'])),
-                'pendientes_detalle' => [],
+                'outlets' => array_merge(
+                    array_map(
+                        fn (array $p) => [(int) $p['target_storage_id'], (string) $p['target_subpath']],
+                        $proposals,
+                    ),
+                    array_map(
+                        fn (array $p) => [(int) $p['storage_id'], (string) $p['subpath']],
+                        $planos,
+                    ),
+                ),
                 'huerfanos' => $this->orphanChannels($base, $cubiertos),
                 'origen' => 'contenedor',
             ];
@@ -448,7 +592,7 @@ class MedioCatalogService
     /**
      * Raíces derivadas: directorios que agrupan canales planos.
      *
-     * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,detectados:int,pendientes:int,pendientes_detalle:list<array<string,mixed>>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
+     * @return list<array{clave:string,storage_id:?int,nombre:string,base_path:string,tipos:list<string>,outlets:list<array{0:int,1:string}>,huerfanos:list<array{nombre:string,path:string}>,origen:string}>
      */
     private function derivedRoots(): array
     {
@@ -462,24 +606,17 @@ class MedioCatalogService
                 continue;
             }
 
-            $huerfanos = $this->orphanChannels($padre);
-            $pendientes = array_values(array_filter($propuestas, fn (array $p) => ! $p['declared']));
-
             $out[] = [
                 'clave' => 'derivada:' . $padre,
                 'storage_id' => null,
                 'nombre' => basename($padre),
                 'base_path' => $padre,
                 'tipos' => array_values(array_unique(array_column($propuestas, 'media_kind'))),
-                'detectados' => count($propuestas),
-                'pendientes' => count($pendientes),
-                'pendientes_detalle' => array_map(fn (array $p) => [
-                    'storage_id' => (int) $p['storage_id'],
-                    'nombre' => (string) $p['name'],
-                    'media_kind' => (string) $p['media_kind'],
-                    'path' => $padre . '/' . basename((string) StorageProvider::find($p['storage_id'])?->base_path),
-                ], $pendientes),
-                'huerfanos' => $huerfanos,
+                'outlets' => array_map(
+                    fn (array $p) => [(int) $p['storage_id'], (string) $p['subpath']],
+                    $propuestas,
+                ),
+                'huerfanos' => $this->orphanChannels($padre),
                 'origen' => 'derivada',
             ];
         }
@@ -499,9 +636,10 @@ class MedioCatalogService
         }
 
         $porPadre = [];
+        $storages = $this->storagesById();
 
         foreach ($this->bootstrapProposals() as $propuesta) {
-            $storage = StorageProvider::find($propuesta['storage_id']);
+            $storage = $storages[$propuesta['storage_id']] ?? null;
             $base = rtrim((string) ($storage?->base_path ?? ''), '/');
 
             if ($base === '') {
@@ -730,8 +868,22 @@ class MedioCatalogService
     private function proposal(StorageProvider $storage, string $subpath, array $declared): array
     {
         $channelPath = rtrim((string) $storage->base_path, '/') . '/' . trim($subpath, '/');
-        $proposed = $this->proposeName($subpath, $this->sampleFilePrefix($channelPath));
         [$targetStorageId, $targetSubpath, $isStorage] = $this->resolveTarget($storage, $subpath);
+        $clave = $targetStorageId . '|' . $targetSubpath;
+        $yaDeclarado = $declared[$clave] ?? null;
+
+        // El nombre propuesto sale de leer un archivo del canal (el prefijo
+        // del nombre: `06_blu_medellin`). Eso es un recorrido de disco.
+        //
+        // Si el outlet YA está declarado, el nombre ya está en la base de
+        // datos: se usa ese y se ahorra el recorrido. Solo los outlets
+        // pendientes —los pocos que el operador va a declarar— lo pagan.
+        if ($yaDeclarado !== null && isset($yaDeclarado['name'])) {
+            $proposed = ['name' => $yaDeclarado['name'], 'region' => $yaDeclarado['region']];
+        } else {
+            $proposed = $this->proposeName($subpath, $this->sampleFilePrefix($channelPath));
+        }
+
         $mediaKind = $this->detectKind($storage, $subpath);
 
         // La prensa no tiene región: la carpeta que agrupa a los outlets es
@@ -749,7 +901,7 @@ class MedioCatalogService
             'name' => $proposed['name'],
             'region' => $proposed['region'],
             'media_kind' => $mediaKind,
-            'declared' => $declared[$targetStorageId . '|' . $targetSubpath] ?? false,
+            'declared' => $yaDeclarado !== null,
             'is_storage' => $isStorage,
         ];
     }
@@ -781,7 +933,7 @@ class MedioCatalogService
         }
 
         $physical = rtrim((string) $container->base_path, '/') . '/' . $subpath;
-        $owner = StorageProvider::findByNormalizedPath(strtolower($physical), (string) $container->kind);
+        $owner = $this->storagePathIndex()[strtolower($physical)] ?? null;
 
         if ($owner !== null && $owner->id !== $container->id) {
             // El canal ya es un storage: ese storage es el dueño de la ruta
@@ -846,7 +998,14 @@ class MedioCatalogService
      * Índice de storages locales por ruta física normalizada.
      *
      * Se arma UNA vez por instancia y se reutiliza: la resolución de
-     * destino la consulta por cada outlet detectado.
+     * destino la consulta por cada outlet detectado. Antes se llamaba a
+     * `StorageProvider::findByNormalizedPath()` en cada outlet, y eso eran
+     * 158 consultas en una sola carga de la pantalla.
+     *
+     * Es EQUIVALENTE a `findByNormalizedPath()`: mismo `kind`, mismo filtro
+     * de `duplicate_of_storage_id` y, cuando hay varios storages con la
+     * misma ruta, gana el de MENOR `id` (orden de inserción). Sin el
+     * `orderBy` el resultado dependía del plan de PostgreSQL.
      *
      * @return array<string,StorageProvider>
      */
@@ -856,22 +1015,47 @@ class MedioCatalogService
             return $this->storagePathIndex;
         }
 
-        $this->storagePathIndex = StorageProvider::query()
+        $index = [];
+
+        $storages = StorageProvider::query()
             ->where('kind', 'local')
+            ->whereNull('duplicate_of_storage_id')
             ->whereNotNull('base_path')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($storages as $storage) {
+            $base = strtolower(rtrim((string) $storage->base_path, '/'));
+
+            if ($base === '') {
+                continue;
+            }
+
+            // El de menor id gana: `orderBy('id')` + no sobrescribir.
+            $index[$base] ??= $storage;
+        }
+
+        return $this->storagePathIndex = $index;
+    }
+
+    /**
+     * Storages locales por id, para no consultarlos uno por uno.
+     *
+     * @return array<int,StorageProvider>
+     */
+    private function storagesById(): array
+    {
+        if ($this->storagesById !== null) {
+            return $this->storagesById;
+        }
+
+        $this->storagesById = StorageProvider::query()
+            ->where('kind', 'local')
             ->get()
-            ->mapWithKeys(function (StorageProvider $storage) {
-                $base = strtolower(rtrim((string) $storage->base_path, '/'));
-
-                if ($base === '') {
-                    return [];
-                }
-
-                return [$base => $storage];
-            })
+            ->keyBy('id')
             ->all();
 
-        return $this->storagePathIndex;
+        return $this->storagesById;
     }
 
     /**
@@ -1387,9 +1571,9 @@ class MedioCatalogService
         $medio->activo = true;
         $medio->save();
 
-        // El conteo de pendientes de la pantalla cambia: la cache de raíces
-        // tiene que saberlo.
-        $this->forgetRoots();
+        // NO se invalida la cache de raíces: el escaneo es lo que hay en
+        // DISCO (qué outlets existen), no lo que está declarado. Los
+        // pendientes se calculan frescos contra la tabla `medios`.
 
         return $medio->refresh();
     }
@@ -1405,7 +1589,7 @@ class MedioCatalogService
     {
         [$targetId, $targetSubpath] = $this->resolveTarget($storage, $subpath);
 
-        return $this->declaredTargets()[$targetId . '|' . $targetSubpath] ?? false;
+        return isset($this->declaredTargets()[$targetId . '|' . $targetSubpath]);
     }
 
     /**
@@ -1413,12 +1597,30 @@ class MedioCatalogService
      *
      * @return array<string,bool> "storage_id|subpath" => declarado
      */
+    /**
+     * Medios declarados, por «storage_id|subpath».
+     *
+     * El valor lleva el nombre y la región del medio declarado: un outlet
+     * ya declarado no necesita que se vuelva a leer el disco para saber
+     * cómo se llama.
+     *
+     * @return array<string,array{name:string,region:?string}>
+     */
     private function declaredTargets(): array
     {
-        return Medio::query()
+        if ($this->declaredTargets !== null) {
+            return $this->declaredTargets;
+        }
+
+        return $this->declaredTargets = Medio::query()
             ->where('activo', true)
-            ->get(['storage_id', 'subpath'])
-            ->mapWithKeys(fn (Medio $medio) => [$medio->storage_id . '|' . $medio->subpath => true])
+            ->get(['storage_id', 'subpath', 'name', 'region'])
+            ->mapWithKeys(fn (Medio $medio) => [
+                $medio->storage_id . '|' . $medio->subpath => [
+                    'name' => (string) $medio->name,
+                    'region' => $medio->region,
+                ],
+            ])
             ->all();
     }
 

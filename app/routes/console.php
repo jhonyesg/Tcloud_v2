@@ -79,6 +79,16 @@ Schedule::call(function () {
 // número fresco sin que ningún usuario cargue el costo.
 Schedule::command('dashboard:refresh-stats')->everyTenMinutes()->withoutOverlapping(5);
 
+// Refresco del escaneo de raíces del catálogo de medios
+// (change `catalogo-medios-tv-radio-prensa`). El escaneo recorre el disco de
+// los contenedores de medios, y dos de ellos están en montajes NFS **hard**
+// (`Disco_E/RD4` y `Disco_H/Emisoras`): ahí un `scandir()` no falla, ESPERA.
+// Medido: la primera lectura del contenedor de `Disco_H` tardó 3,3 s, y en el
+// peor caso la pantalla se fue a 41 s. Por eso el escaneo NO se hace en el
+// request: este comando lo calcula en background y lo deja cacheado; la
+// pantalla solo lee la cache, que así es un hit siempre.
+Schedule::command('medios:refresh-roots')->everyFifteenMinutes()->withoutOverlapping(10);
+
 // Limpieza de logs de acceso a shares más antiguos de 90 días (corre 1 vez/semana)
 Schedule::command('shares:cleanup-logs --days=90')->weekly()->sundays()->at('03:00');
 

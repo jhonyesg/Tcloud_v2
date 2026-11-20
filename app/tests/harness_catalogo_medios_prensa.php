@@ -137,10 +137,10 @@ try {
     $crear('Harness Prensa C', $base . '/medios/prensa_c');
     $crear('Harness Config', $base . '/Aplicaciones/config');
 
-    // Las raíces se cachean 60 s (`medios:roots`). Sin invalidarla, el
-    // harness puede leer un payload calculado antes de que existieran sus
-    // fixtures y fallar de forma intermitente.
-    Cache::forget('medios:roots');
+    // El escaneo de las raíces se cachea (`medios:roots:scan`). Sin
+    // invalidarla, el harness puede leer un payload calculado antes de que
+    // existieran sus fixtures y fallar de forma intermitente.
+    Cache::forget('medios:roots:scan');
 
     // ------------------------------------------------------------------
     h_section('detección: la familia se deduce del contenido');
@@ -512,6 +512,11 @@ try {
     if ($storagesIds !== []) {
         DB::table('storage_providers')->whereIn('id', $storagesIds)->delete();
     }
+
+    // El escaneo de las raíces queda cacheado: sin invalidarlo, la cache
+    // guardaría las raíces del harness (con storages que ya no existen)
+    // hasta que expirara el TTL.
+    Cache::forget('medios:roots:scan');
 
     if (is_dir($base)) {
         $rm = function (string $dir) use (&$rm) {

@@ -103,6 +103,10 @@ class StorageProviderController extends Controller
         // Change 2026-09-13-perf-audit-and-improve: creacion invalida el cache del listado.
         Cache::forget('admin:storages:index');
 
+        // Un storage nuevo cambia las raices del catalogo de medios (que
+        // raices hay, que carpetas quedan huerfanas).
+        app(\App\Services\MisArchivos\MedioCatalogService::class)->forgetRoots();
+
         return response()->json(array_merge($storage->toArray(), ['hierarchy' => $hierarchy]), 201);
     }
 
@@ -181,6 +185,10 @@ class StorageProviderController extends Controller
         // Change 2026-09-13-perf-audit-and-improve: cambio invalida el cache del listado.
         Cache::forget('admin:storages:index');
 
+        // Renombrar, mover o habilitar un storage cambia las raices del
+        // catalogo de medios.
+        app(\App\Services\MisArchivos\MedioCatalogService::class)->forgetRoots();
+
         return response()->json(array_merge($storage->fresh()->toArray(), ['hierarchy' => $hierarchy]));
     }
 
@@ -232,6 +240,9 @@ class StorageProviderController extends Controller
         $storage->delete();
         // Change 2026-09-13-perf-audit-and-improve: borrado invalida el cache del listado.
         Cache::forget('admin:storages:index');
+
+        // Borrar un storage cambia las raices del catalogo de medios.
+        app(\App\Services\MisArchivos\MedioCatalogService::class)->forgetRoots();
         return response()->json(['message' => 'Storage deleted']);
     }
 

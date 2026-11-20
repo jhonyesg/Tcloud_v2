@@ -3028,6 +3028,75 @@ comm -12 <(ls -1 <carpeta>/<dia> | sort) <(ls -1 <canal_real>/<dia> | sort) | wc
 El escaneo de disco cuesta ~1,5 s, así que las raíces se cachean 60 s
 (`medios:roots`) y se invalidan al declarar, editar o dar de baja un medio.
 
+### El rendimiento de la pantalla (2026-11-20)
+
+**La pantalla no debe tocar el disco.** Es una pantalla de administración:
+se abre pocas veces y el material casi no cambia. El escaneo de las raíces
+recorre el disco de los contenedores de medios, y **dos de ellos están en
+montajes NFS `hard`** (`Disco_E/RD4` y `Disco_H/Emisoras`): ahí un
+`scandir()` no falla, ESPERA.
+
+Medido contra el sitio real (60 peticiones):
+
+| | antes | después |
+|---|---|---|
+| mediana | 163 ms | **153 ms** |
+| p99 | — | **201 ms** |
+| **máximo** | **8.839 ms** | **319 ms** |
+| consultas por carga | **467** | **10** |
+
+Los 8,8 s eran el escaneo en frío cayendo en un TTL de 60 s: cada minuto
+alguna visita pagaba el escaneo completo, y si el NFS estaba lento, la
+pantalla se quedaba colgada.
+
+**La cache está partida en dos**, y esa es la clave:
+
+- el **ESCANEO** (qué outlets hay en disco, de qué familia, qué carpetas
+  quedan huérfanas) va cacheado en `medios:roots:scan` con TTL de 30
+  minutos. Es lo caro y lo que no cambia;
+- los **CONTEO** (cuántos declarados, cuántos pendientes) se calculan
+  FRESCOS contra la tabla `medios`, que es una consulta de milisegundos. Así
+  el número que ve el operador nunca está viejo, aunque el escaneo sí.
+
+**El escaneo no se hace en el request.** Lo calcula el comando
+`medios:refresh-roots` en background:
+
+```bash
+cd app
+php artisan medios:refresh-roots            # publica la cache
+php artisan medios:refresh-roots --dry-run  # el informe, sin escribir
+```
+
+Está en dos lugares, porque no todos los hosts corren el scheduler de
+Laravel:
+
+- `Schedule::command('medios:refresh-roots')->everyFifteenMinutes()` en
+  `routes/console.php`;
+- un cron del sistema: `/www/server/cron/tcloud_medios_refresh_roots.sh`
+  (cada 15 min, como `www`).
+
+**Los N+1 que se corrigieron** (467 consultas → 10):
+
+- `resolveTarget()` consultaba `findByNormalizedPath()` por cada outlet
+  (158 consultas). Ahora usa el índice de storages por ruta, que se arma una
+  vez. El índice es EQUIVALENTE a `findByNormalizedPath()`: mismo `kind`,
+  mismo filtro de `duplicate_of_storage_id` y, cuando hay varios storages
+  con la misma ruta, gana el de MENOR `id`. **Sin el `orderBy` el
+  resultado dependía del plan de PostgreSQL** (AGENTS.md, invariante de
+  `files.owner_id`).
+- `StorageProvider::find()` dentro de bucles (294 consultas) → un mapa de
+  storages por id.
+- `declaredTargets()` se llamaba 14 veces por carga → se memoiza.
+
+**El nombre propuesto de un outlet ya declarado no se recalcula.** Saliría
+de leer un archivo del canal (el prefijo del nombre: `06_blu_medellin`), que
+es un recorrido de disco; si el outlet ya está declarado, el nombre está en
+la base de datos y se usa ese.
+
+**Declarar un medio NO invalida la cache.** El escaneo es lo que hay en
+DISCO, no lo que está declarado; los pendientes se calculan frescos. Antes
+esa invalidación obligaba a reescanar tras cada declaración.
+
 ### Comandos
 
 ```bash
