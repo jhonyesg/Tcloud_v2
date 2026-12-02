@@ -3,6 +3,13 @@
 @section('title', 'Solicitud Puntual de TV y Radio - Tcloud')
 
 @section('content')
+@php
+    // Períodos que ofrece el panel de control por cliente. Los declara
+    // `config/puntual.php`: la ventana por defecto (45 días) y las opciones
+    // para consultar el histórico.
+    $periodosControl = config('puntual.control.period_presets', []);
+    $presetControlInicial = (string) config('puntual.control.default_preset', '45d');
+@endphp
 <div class="p-6" x-data="puntualManager()" x-init="init()" data-admin="{{ session('user_role') === 'admin' ? '1' : '0' }}">
 
     <div class="mb-4 sm:mb-6 flex items-start justify-between gap-3">
@@ -556,10 +563,17 @@
                 <p class="text-xs text-slate-400 mt-0.5">Para el control manual del cobro. Exportable a TXT para imprimir o archivar.</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-                <input type="date" x-model="controlFiltros.desde" @change="loadControl()"
+                <select x-model="controlFiltros.preset" @change="aplicarPreset()"
+                        class="px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
+                    @foreach($periodosControl as $clave => $definicion)
+                    <option value="{{ $clave }}">{{ $definicion['label'] }}</option>
+                    @endforeach
+                    <option value="">Personalizado</option>
+                </select>
+                <input type="date" x-model="controlFiltros.desde" @change="periodoPersonalizado()"
                        class="px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
                 <span class="text-slate-400 text-xs">a</span>
-                <input type="date" x-model="controlFiltros.hasta" @change="loadControl()"
+                <input type="date" x-model="controlFiltros.hasta" @change="periodoPersonalizado()"
                        class="px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
                 <select x-model="controlFiltros.estado" @change="loadControl()"
                         class="px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
@@ -581,6 +595,27 @@
                     <i class="fas fa-file-arrow-down mr-1"></i>Exportar TXT
                 </button>
             </div>
+        </div>
+
+        {{-- Testigo de cobertura: el operador ve que el período mostrado es
+             una ventana, y cuántas solicitudes hay en el registro completo.
+             Sin esto, acotar el período parecería que el módulo perdió
+             historial. --}}
+        <div x-show="control && !controlLoading"
+             class="flex items-start gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 mb-4">
+            <i class="fas fa-clock-rotate-left mt-0.5 text-slate-400"></i>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                <span class="font-semibold text-slate-700">Registro completo:</span>
+                <span x-text="(control?.cobertura?.registro_desde_legible || '—') + ' → ' + (control?.cobertura?.registro_hasta_legible || '—')"></span>
+                <span class="text-slate-300">·</span>
+                <span x-text="(control?.cobertura?.solicitudes_totales || 0) + ' solicitudes en total'"></span>
+                <span class="text-slate-300">·</span>
+                <span class="font-semibold text-slate-700">Mostrando:</span>
+                <span x-text="control?.ventana?.etiqueta || '—'"></span>
+                <span x-show="control?.ventana?.origen === 'por_defecto'" class="text-slate-400">
+                    — para ver más antiguo usa el selector de período o las fechas.
+                </span>
+            </p>
         </div>
 
         <div x-show="controlLoading" class="text-sm text-slate-400 py-8 text-center">
@@ -636,6 +671,19 @@
                                     <span x-show="c.revocadas > 0" class="text-red-600" x-text="'· ' + c.revocadas + ' revocadas'"></span>
                                     <span x-show="c.expiradas > 0" class="text-slate-500" x-text="'· ' + c.expiradas + ' expiradas'"></span>
                                 </div>
+                            </div>
+                            {{-- El detalle se acota para que el payload no crezca con el
+                                 histórico; los TOTALES de arriba sí cubren todo el
+                                 período. Acá se dice explícitamente. --}}
+                            <div x-show="!c.detalle_completo"
+                                 class="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+                                <i class="fas fa-list-ol mt-0.5"></i>
+                                <span>
+                                    <span x-text="'Mostrando ' + c.detalle_mostrado + ' de ' + c.detalle_total + ' solicitudes de este cliente.'"></span>
+                                    Los totales de arriba sí cubren las
+                                    <span x-text="c.detalle_total"></span>.
+                                    Para ver el resto, acota el período o exporta el TXT.
+                                </span>
                             </div>
                             <div class="overflow-x-auto">
                                 <table class="w-full text-sm">
@@ -837,7 +885,9 @@ function puntualManager() {
         control: null,
         controlLoading: false,
         controlClientes: [],
-        controlFiltros: { desde: '', hasta: '', estado: 'todas', user_id: '' },
+        // `preset` manda sobre las fechas: el servidor decide la ventana y
+        // la devuelve en `control.ventana`. Vacío = rango personalizado.
+        controlFiltros: { desde: '', hasta: '', estado: 'todas', user_id: '', preset: @json($presetControlInicial) },
 
         sort: 'creada',
         dir: 'desc',
@@ -856,8 +906,12 @@ function puntualManager() {
             this.controlLoading = true;
 
             const params = new URLSearchParams();
-            if (this.controlFiltros.desde) params.set('desde', this.controlFiltros.desde);
-            if (this.controlFiltros.hasta) params.set('hasta', this.controlFiltros.hasta);
+            if (this.controlFiltros.preset) {
+                params.set('preset', this.controlFiltros.preset);
+            } else {
+                if (this.controlFiltros.desde) params.set('desde', this.controlFiltros.desde);
+                if (this.controlFiltros.hasta) params.set('hasta', this.controlFiltros.hasta);
+            }
             if (this.controlFiltros.estado) params.set('estado', this.controlFiltros.estado);
             if (this.controlFiltros.user_id) params.set('user_id', this.controlFiltros.user_id);
 
@@ -878,11 +932,39 @@ function puntualManager() {
                 if (!res.ok) throw new Error('respuesta ' + res.status);
 
                 this.control = await res.json();
+
+                // El SERVIDOR es la única fuente de la ventana: las fechas
+                // que se muestran son las que realmente se aplicaron.
+                const ventana = this.control.ventana || {};
+                this.controlFiltros.desde = ventana.desde || '';
+                this.controlFiltros.hasta = ventana.hasta || '';
             } catch (e) {
                 this.showToast('No se pudo cargar el control: ' + e.message, 'error');
             } finally {
                 this.controlLoading = false;
             }
+        },
+
+        /**
+         * Aplica un período del selector ("Últimos 45 días", "Todo el
+         * registro", …).
+         *
+         * El preset MANDA sobre las fechas: se limpian para que no lo pisen.
+         * El servidor resuelve la ventana y la devuelve; las fechas se
+         * rellenan con lo que realmente se aplicó.
+         */
+        aplicarPreset() {
+            this.controlFiltros.desde = '';
+            this.controlFiltros.hasta = '';
+            this.loadControl();
+        },
+
+        /**
+         * El operador escribió una fecha: pasa a rango personalizado.
+         */
+        periodoPersonalizado() {
+            this.controlFiltros.preset = '';
+            this.loadControl();
         },
 
         /**
@@ -967,11 +1049,18 @@ function puntualManager() {
          *
          * Se navega con un enlace temporal en vez de `fetch`: la respuesta es
          * un adjunto y el navegador la guarda con su nombre.
+         *
+         * Los parámetros son los MISMOS que usa el panel: el archivo que se
+         * archiva tiene que corresponder a lo que el operador está viendo.
          */
         exportarControl() {
             const params = new URLSearchParams();
-            if (this.controlFiltros.desde) params.set('desde', this.controlFiltros.desde);
-            if (this.controlFiltros.hasta) params.set('hasta', this.controlFiltros.hasta);
+            if (this.controlFiltros.preset) {
+                params.set('preset', this.controlFiltros.preset);
+            } else {
+                if (this.controlFiltros.desde) params.set('desde', this.controlFiltros.desde);
+                if (this.controlFiltros.hasta) params.set('hasta', this.controlFiltros.hasta);
+            }
             if (this.controlFiltros.estado) params.set('estado', this.controlFiltros.estado);
             if (this.controlFiltros.user_id) params.set('user_id', this.controlFiltros.user_id);
 
@@ -1606,7 +1695,10 @@ function startPuntualTour() {
                 content: 'Si eres administrador tienes una pestaña extra. Reúne las solicitudes de ' +
                          '<strong>todos los clientes</strong> con sus totales (solicitudes, minutos, archivos, GB) ' +
                          'y el detalle de cada pedido con los <strong>enlaces</strong> que se entregaron. ' +
-                         'Sirve para el control manual del cobro.',
+                         'Sirve para el control manual del cobro.<br><br>' +
+                         'El panel arranca mostrando <strong>los últimos 45 días</strong>, para que cargue rápido: ' +
+                         'la línea de arriba te dice hasta dónde llega el registro completo. ' +
+                         'Para ver más antiguo, cambia el <strong>Período</strong> o escribe las fechas.',
                 icon: 'fa-chart-column',
                 color: '#0ea5e9',
                 selector: '[data-puntual-tour="control"]',

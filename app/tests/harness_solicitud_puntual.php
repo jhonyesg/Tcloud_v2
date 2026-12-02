@@ -641,6 +641,205 @@ try {
         );
 
         // ------------------------------------------------------------------
+        h_section('control por cliente: la ventana del período');
+
+        // El panel SIN filtros mira todo el registro desde siempre, y el
+        // payload crece con el histórico. Ahora mira una VENTANA (45 días
+        // por defecto) y el histórico se pide a propósito.
+
+        $diasVentana = (int) config('puntual.control.default_days', 45);
+        $hoy = Carbon::today();
+
+        $defecto = $reportes->porCliente([]);
+
+        h_check(
+            ($defecto['ventana']['origen'] ?? null) === 'por_defecto',
+            'sin filtros el panel aplica la ventana por defecto',
+            'ventana = ' . json_encode($defecto['ventana'] ?? null),
+        );
+
+        h_check(
+            ($defecto['ventana']['desde'] ?? null) === $hoy->copy()->subDays($diasVentana)->toDateString()
+            && ($defecto['ventana']['hasta'] ?? null) === $hoy->toDateString(),
+            'la ventana por defecto son los últimos N días',
+            'ventana = ' . json_encode($defecto['ventana'] ?? null),
+        );
+
+        // Dos solicitudes SINTÉTICAS del usuario de la prueba: una VIEJA
+        // (fuera de la ventana) y una RECIENTE (dentro). El harness no
+        // borra filas de producción: las suyas son de este usuario y se van
+        // en el `finally`.
+        $viejaFecha = $hoy->copy()->subDays($diasVentana + 15)->toDateString();
+        $recienteFecha = $hoy->copy()->subDays(5)->toDateString();
+
+        $sinteticas = [];
+
+        foreach ([[$viejaFecha, '08:00'], [$recienteFecha, '09:00']] as [$fechaSintetica, $horaSintetica]) {
+            $sinteticas[] = (int) DB::table('solicitud_puntual')->insertGetId([
+                'user_id' => $usuario->id,
+                'medio_id' => $medioReal->id,
+                'share_id' => null,
+                'fecha' => $fechaSintetica,
+                'modo' => 'franja',
+                'hora_inicio' => $horaSintetica,
+                'hora_fin' => $horaSintetica,
+                'duracion_minutos' => 15,
+                'status' => 'revoked',
+                'motivo' => 'Harness: ' . $tag,
+                'archivos_total' => 0,
+                'bytes_total' => 0,
+                'links_total' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        [$idVieja, $idReciente] = $sinteticas;
+
+        // La vieja NO está en la ventana por defecto; la reciente sí.
+        $conVentana = $reportes->porCliente([]);
+        $idsConVentana = collect($conVentana['clientes'])
+            ->flatMap(fn (array $c) => $c['detalle'])
+            ->pluck('id')
+            ->all();
+
+        h_check(
+            ! in_array($idVieja, $idsConVentana, true),
+            'una solicitud más antigua que la ventana NO aparece por defecto',
+        );
+
+        h_check(
+            in_array($idReciente, $idsConVentana, true),
+            'una solicitud dentro de la ventana SÍ aparece por defecto',
+        );
+
+        // El histórico se pide explícitamente.
+        $presetTodo = $reportes->porCliente(['preset' => 'todo']);
+        $idsTodo = collect($presetTodo['clientes'])
+            ->flatMap(fn (array $c) => $c['detalle'])
+            ->pluck('id')
+            ->all();
+
+        h_check(
+            in_array($idVieja, $idsTodo, true),
+            'el preset "todo" sí trae el histórico completo',
+            'preset todo = ' . json_encode($presetTodo['ventana'] ?? null),
+        );
+
+        h_check(
+            ($presetTodo['ventana']['origen'] ?? null) === 'preset:todo'
+            && array_key_exists('desde', $presetTodo['ventana'])
+            && $presetTodo['ventana']['desde'] === null
+            && $presetTodo['ventana']['hasta'] === null,
+            'el preset "todo" no aplica filtro de fecha',
+            'ventana = ' . json_encode($presetTodo['ventana'] ?? null),
+        );
+
+        // Un preset desconocido NO se ignora en silencio: cae a la ventana
+        // segura.
+        $presetInventado = $reportes->porCliente(['preset' => 'no-existe']);
+
+        h_check(
+            ($presetInventado['ventana']['origen'] ?? null) === 'por_defecto',
+            'un preset desconocido cae a la ventana por defecto',
+            'ventana = ' . json_encode($presetInventado['ventana'] ?? null),
+        );
+
+        // Las fechas explícitas mandan sobre la ventana por defecto.
+        $conFechas = $reportes->porCliente([
+            'desde' => $viejaFecha,
+            'hasta' => $hoy->toDateString(),
+        ]);
+
+        $idsConFechas = collect($conFechas['clientes'])
+            ->flatMap(fn (array $c) => $c['detalle'])
+            ->pluck('id')
+            ->all();
+
+        h_check(
+            ($conFechas['ventana']['origen'] ?? null) === 'filtro'
+            && in_array($idVieja, $idsConFechas, true),
+            'las fechas explícitas mandan sobre la ventana por defecto',
+            'ventana = ' . json_encode($conFechas['ventana'] ?? null),
+        );
+
+        // El testigo: el alcance real del REGISTRO, independiente de la
+        // ventana que se está mirando.
+        $cobertura = $conVentana['cobertura'] ?? [];
+        $minimoReal = DB::table('solicitud_puntual')->min('fecha');
+        $maximoReal = DB::table('solicitud_puntual')->max('fecha');
+        $totalReal = (int) DB::table('solicitud_puntual')->count();
+
+        h_check(
+            ($cobertura['registro_desde'] ?? null) === $minimoReal
+            && ($cobertura['registro_hasta'] ?? null) === $maximoReal,
+            'el testigo declara el alcance real del registro',
+            'cobertura = ' . json_encode($cobertura),
+        );
+
+        h_check(
+            (int) ($cobertura['solicitudes_totales'] ?? -1) === $totalReal
+            && (int) ($cobertura['solicitudes_periodo'] ?? -1) === (int) $conVentana['totales']['solicitudes'],
+            'el testigo separa el total del registro del total del período',
+            'cobertura = ' . json_encode($cobertura),
+        );
+
+        h_check(
+            is_string($conVentana['ventana']['etiqueta'] ?? null)
+            && $conVentana['ventana']['etiqueta'] !== '',
+            'la ventana trae su etiqueta en texto',
+        );
+
+        // El detalle se acota, los agregados NO.
+        $acotado = $reportes->porCliente(['detalle_limite' => 1]);
+        $clienteAcotado = collect($acotado['clientes'])->firstWhere('user_id', (int) $usuario->id);
+
+        h_check(
+            $clienteAcotado !== null
+            && $clienteAcotado['detalle_total'] >= 2
+            && $clienteAcotado['detalle_mostrado'] === 1
+            && $clienteAcotado['detalle_completo'] === false,
+            'el detalle se acota y el payload lo declara',
+            'cliente = ' . json_encode($clienteAcotado === null ? null : [
+                'detalle_total' => $clienteAcotado['detalle_total'],
+                'detalle_mostrado' => $clienteAcotado['detalle_mostrado'],
+                'detalle_completo' => $clienteAcotado['detalle_completo'],
+            ]),
+        );
+
+        h_check(
+            $clienteAcotado !== null
+            && $clienteAcotado['solicitudes'] === $clienteAcotado['detalle_total'],
+            'los agregados siguen contando TODAS las solicitudes del período',
+            'solicitudes = ' . ($clienteAcotado['solicitudes'] ?? 'n/d'),
+        );
+
+        // El TXT NO se acota: ahí van todas las filas del período.
+        $txtAcotado = $reportes->toTxt($reportes->porCliente(['detalle_limite' => 0]));
+        $filasTxt = substr_count($txtAcotado, "\nCLIENTE: ");
+
+        h_check(
+            $filasTxt >= 1 && str_contains($txtAcotado, 'Registro:'),
+            'el TXT declara el período y el alcance del registro',
+        );
+
+        h_check(
+            str_contains($txtAcotado, 'ventana por defecto') || str_contains($txtAcotado, 'todo el registro'),
+            'el TXT dice si el período es el de por defecto',
+        );
+
+        // El índice del período existe: sin él, la ventana es un barrido
+        // secuencial de toda la tabla.
+        $indiceFecha = DB::selectOne(
+            "SELECT indexname FROM pg_indexes WHERE tablename = 'solicitud_puntual' AND indexname = 'idx_solicitud_puntual_fecha'"
+        );
+
+        h_check(
+            $indiceFecha !== null,
+            'la tabla tiene índice dedicado en `fecha`',
+        );
+
+        // ------------------------------------------------------------------
         h_section('eliminar el registro (solo admin)');
 
         // Se crea una solicitud nueva para borrarla: las anteriores ya

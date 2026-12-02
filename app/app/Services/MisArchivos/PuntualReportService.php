@@ -3,6 +3,7 @@
 namespace App\Services\MisArchivos;
 
 use App\Models\SolicitudPuntual;
+use App\Models\SolicitudPuntualItem;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -13,10 +14,22 @@ use Illuminate\Support\Facades\DB;
  * solicitudes hizo, cuántos minutos y cuánto material se le entregó, y poder
  * sacarlo en un texto plano para imprimir o archivar.
  *
- * QUÉ CUENTA: por defecto TODAS las solicitudes del período, con el estado
+ * QUÉ CUENTA: por defecto TODAS las solicitudes del PERÍODO, con el estado
  * en el detalle. Una solicitud revocada se entregó y luego se cortó, así que
  * el operador decide si la cobra: por eso el estado viaja en el reporte y se
  * puede filtrar (`entregadas` = las que tuvieron material).
+ *
+ * LA VENTANA (change `solicitud-puntual-control-ventana`): sin `desde`,
+ * `hasta` ni `preset`, el reporte mira SOLO los últimos 45 días
+ * (`puntual.control.default_days`). Antes miraba todo el registro desde
+ * siempre, y el payload crecía con el histórico hasta volver la pantalla
+ * inusable. El período efectivo viaja en `ventana` y el alcance real del
+ * registro en `cobertura`: un filtro invisible es peor que no tener filtro.
+ *
+ * EL DETALLE ES ACOTADO, LOS AGREGADOS NO: los totales (solicitudes, minutos,
+ * archivos, bytes) siempre cubren el período completo, porque son los que se
+ * cobran. Lo que se limita es el renglón por renglón, y el payload lo declara
+ * (`detalle_completo`, `detalle_total`, `detalle_mostrado`).
  *
  * El reporte es de SOLO LECTURA: no toca ninguna fila.
  */
@@ -25,32 +38,46 @@ class PuntualReportService
     /**
      * Agregado por cliente, con el detalle de sus solicitudes.
      *
-     * @param array{desde?:?string,hasta?:?string,estado?:?string,user_id?:?int} $filtros
+     * @param array{desde?:?string,hasta?:?string,estado?:?string,user_id?:?int,preset?:?string,detalle_limite?:?int} $filtros
      * @return array{
      *     desde:?string,
      *     hasta:?string,
      *     estado:string,
+     *     ventana:array{desde:?string,hasta:?string,origen:string},
+     *     cobertura:array{registro_desde:?string,registro_hasta:?string,solicitudes_totales:int,solicitudes_periodo:int},
      *     totales:array{solicitudes:int,clientes:int,minutos:int,archivos:int,bytes:int,enlaces:int},
      *     clientes:list<array<string,mixed>>
      * }
      */
     public function porCliente(array $filtros = []): array
     {
-        $desde = $this->parseDate($filtros['desde'] ?? null);
-        $hasta = $this->parseDate($filtros['hasta'] ?? null);
+        $ventana = $this->resolverVentana($filtros);
         $estado = (string) ($filtros['estado'] ?? 'todas');
+        $limiteDetalle = (int) ($filtros['detalle_limite'] ?? config('puntual.control.max_detalle_por_cliente', 50));
 
         $query = SolicitudPuntual::query()
-            ->with(['medio.storage', 'user', 'share', 'items.share'])
-            ->when($desde !== null, fn ($q) => $q->whereDate('fecha', '>=', $desde->toDateString()))
-            ->when($hasta !== null, fn ($q) => $q->whereDate('fecha', '<=', $hasta->toDateString()))
+            ->with(['medio.storage', 'user', 'share'])
+            // Comparación de RANGO sobre la columna `date`, no `whereDate()`:
+            // la columna ya es fecha y el rango es lo que el índice Dedicated
+            // puede resolver (ver migración `..._add_fecha_index_to_solicitud_puntual`).
+            ->when($ventana['desde'] !== null, fn ($q) => $q->where('fecha', '>=', $ventana['desde']))
+            ->when($ventana['hasta'] !== null, fn ($q) => $q->where('fecha', '<=', $ventana['hasta']))
             ->when(isset($filtros['user_id']) && $filtros['user_id'] !== null, fn ($q) => $q->where('user_id', (int) $filtros['user_id']));
 
         $this->aplicarEstado($query, $estado);
 
-        $solicitudes = $query->orderBy('user_id')->orderBy('fecha')->orderBy('hora_inicio')->get();
+        $solicitudes = $query
+            ->orderBy('user_id')
+            ->orderBy('fecha')
+            ->orderBy('hora_inicio')
+            ->orderBy('id')
+            ->get();
 
         $porCliente = [];
+
+        // Fase 1: agregados y SELECCIÓN de las solicitudes cuyo detalle se
+        // devuelve. El detalle se arma en la fase 2.
+        $seleccion = [];
 
         foreach ($solicitudes as $solicitud) {
             $userId = (int) $solicitud->user_id;
@@ -76,6 +103,9 @@ class PuntualReportService
                     'primera' => null,
                     'ultima' => null,
                     'detalle' => [],
+                    'detalle_total' => 0,
+                    'detalle_mostrado' => 0,
+                    'detalle_completo' => true,
                 ];
             }
 
@@ -89,6 +119,7 @@ class PuntualReportService
             $fila['archivos'] += (int) $solicitud->archivos_total;
             $fila['bytes'] += (int) $solicitud->bytes_total;
             $fila['enlaces'] += (int) $solicitud->links_total;
+            $fila['detalle_total']++;
 
             if ((int) $solicitud->archivos_total > 0) {
                 $fila['entregadas']++;
@@ -109,23 +140,45 @@ class PuntualReportService
                 $fila['ultima'] = $fecha;
             }
 
-            $fila['detalle'][] = [
-                'id' => (int) $solicitud->id,
-                'links' => $this->linksDe($solicitud),
-                'fecha' => $fecha,
-                'fecha_legible' => Carbon::parse($fecha)->format('d/m/Y'),
-                'hora_inicio' => substr((string) $solicitud->hora_inicio, 0, 8),
-                'hora_fin' => substr((string) $solicitud->hora_fin, 0, 8),
-                'duracion_minutos' => (int) $solicitud->duracion_minutos,
-                'modo' => (string) $solicitud->modo,
-                'medio' => (string) ($solicitud->medio?->name ?? '—'),
-                'media_kind' => (string) ($solicitud->medio?->media_kind ?? ''),
-                'archivos' => (int) $solicitud->archivos_total,
-                'bytes' => (int) $solicitud->bytes_total,
-                'enlaces' => (int) $solicitud->links_total,
-                'estado' => $estadoFila,
-                'motivo' => (string) $solicitud->motivo,
-            ];
+            if ($limiteDetalle <= 0 || count($seleccion[$userId] ?? []) < $limiteDetalle) {
+                $seleccion[$userId][] = (int) $solicitud->id;
+            }
+
+            unset($fila);
+        }
+
+        // Fase 2: los `items` (y sus `shares`) se cargan SOLO para las
+        // solicitudes cuyo detalle se devuelve. Eager-loadearlos para TODAS
+        // las del período es lo que hace crecer el payload con el histórico.
+        $idsDetalle = collect($seleccion)->flatten()->unique()->values()->all();
+
+        $itemsPorSolicitud = collect();
+
+        if ($idsDetalle !== []) {
+            $itemsPorSolicitud = SolicitudPuntualItem::query()
+                ->with('share')
+                ->whereIn('solicitud_id', $idsDetalle)
+                ->get()
+                ->groupBy('solicitud_id');
+        }
+
+        $porId = $solicitudes->keyBy('id');
+
+        foreach ($seleccion as $userId => $ids) {
+            $fila = &$porCliente[$userId];
+
+            foreach ($ids as $id) {
+                $solicitud = $porId->get($id);
+
+                if ($solicitud === null) {
+                    continue;
+                }
+
+                $fila['detalle'][] = $this->detalleDe($solicitud, $itemsPorSolicitud->get($id, collect()));
+            }
+
+            $fila['detalle_mostrado'] = count($fila['detalle']);
+            $fila['detalle_completo'] = $fila['detalle_total'] === $fila['detalle_mostrado'];
 
             unset($fila);
         }
@@ -144,11 +197,197 @@ class PuntualReportService
         ];
 
         return [
-            'desde' => $desde?->toDateString(),
-            'hasta' => $hasta?->toDateString(),
+            'desde' => $ventana['desde'],
+            'hasta' => $ventana['hasta'],
             'estado' => $estado,
+            'ventana' => array_merge($ventana, ['etiqueta' => $this->etiquetaVentana($ventana)]),
+            'cobertura' => array_merge($this->cobertura(), [
+                'solicitudes_periodo' => $totales['solicitudes'],
+            ]),
             'totales' => $totales,
             'clientes' => $clientes,
+        ];
+    }
+
+    /**
+     * Texto de la ventana, para el testigo de la interfaz.
+     *
+     * @param array{desde:?string,hasta:?string,origen:string} $ventana
+     */
+    private function etiquetaVentana(array $ventana): string
+    {
+        $origen = (string) ($ventana['origen'] ?? 'filtro');
+
+        if ($origen === 'preset:todo') {
+            return 'todo el registro';
+        }
+
+        if ($origen === 'por_defecto') {
+            return 'los últimos ' . (int) config('puntual.control.default_days', 45) . ' días (por defecto)';
+        }
+
+        if ($origen === 'sin_ventana') {
+            return 'todo el registro';
+        }
+
+        if (str_starts_with($origen, 'preset:')) {
+            $preset = substr($origen, strlen('preset:'));
+            $definicion = config('puntual.control.period_presets')[$preset] ?? null;
+
+            if (is_array($definicion) && isset($definicion['label'])) {
+                return strtolower((string) $definicion['label']);
+            }
+        }
+
+        $desde = $ventana['desde'] ?? null;
+        $hasta = $ventana['hasta'] ?? null;
+
+        if ($desde === null && $hasta === null) {
+            return 'todo el registro';
+        }
+
+        if ($hasta === null) {
+            return 'desde ' . Carbon::parse($desde)->format('d/m/Y');
+        }
+
+        if ($desde === null) {
+            return 'hasta ' . Carbon::parse($hasta)->format('d/m/Y');
+        }
+
+        return Carbon::parse($desde)->format('d/m/Y') . ' a ' . Carbon::parse($hasta)->format('d/m/Y');
+    }
+
+    /**
+     * Ventana efectiva del reporte.
+     *
+     * Precedencia: fechas explícitas > preset > ventana por defecto.
+     *
+     * Un preset desconocido NO se ignora en silencio: cae a la ventana por
+     * defecto, que es la ventana segura.
+     *
+     * @param array<string,mixed> $filtros
+     * @return array{desde:?string,hasta:?string,origen:string}
+     */
+    private function resolverVentana(array $filtros): array
+    {
+        $desde = $this->parseDate($filtros['desde'] ?? null);
+        $hasta = $this->parseDate($filtros['hasta'] ?? null);
+
+        if ($desde !== null || $hasta !== null) {
+            return [
+                'desde' => $desde?->toDateString(),
+                'hasta' => $hasta?->toDateString(),
+                'origen' => 'filtro',
+            ];
+        }
+
+        $preset = (string) ($filtros['preset'] ?? '');
+
+        if ($preset !== '') {
+            $definicion = config('puntual.control.period_presets')[$preset] ?? null;
+
+            if (! is_array($definicion)) {
+                return $this->ventanaPorDefecto();
+            }
+
+            $dias = $definicion['days'] ?? null;
+            $meses = $definicion['months'] ?? null;
+
+            if ($dias === null && $meses === null) {
+                return ['desde' => null, 'hasta' => null, 'origen' => 'preset:todo'];
+            }
+
+            $fin = Carbon::today();
+            $inicio = $dias !== null
+                ? $fin->copy()->subDays((int) $dias)
+                : $fin->copy()->subMonths((int) $meses);
+
+            return [
+                'desde' => $inicio->toDateString(),
+                'hasta' => $fin->toDateString(),
+                'origen' => 'preset:' . $preset,
+            ];
+        }
+
+        return $this->ventanaPorDefecto();
+    }
+
+    /**
+     * Ventana por defecto: los últimos N días (`puntual.control.default_days`).
+     *
+     * @return array{desde:?string,hasta:?string,origen:string}
+     */
+    private function ventanaPorDefecto(): array
+    {
+        $dias = (int) config('puntual.control.default_days', 45);
+
+        if ($dias <= 0) {
+            return ['desde' => null, 'hasta' => null, 'origen' => 'sin_ventana'];
+        }
+
+        $fin = Carbon::today();
+
+        return [
+            'desde' => $fin->copy()->subDays($dias)->toDateString(),
+            'hasta' => $fin->toDateString(),
+            'origen' => 'por_defecto',
+        ];
+    }
+
+    /**
+     * Alcance real del REGISTRO COMPLETO.
+     *
+     * Es el testigo que le dice al operador que existe historial más
+     * antiguo que el período que está viendo, y cuántas solicitudes hay en
+     * total (no solo en el período).
+     *
+     * @return array{registro_desde:?string,registro_hasta:?string,solicitudes_totales:int}
+     */
+    private function cobertura(): array
+    {
+        $fila = DB::table('solicitud_puntual')
+            ->selectRaw('MIN(fecha) AS registro_desde, MAX(fecha) AS registro_hasta, COUNT(*) AS solicitudes_totales')
+            ->first();
+
+        $desde = $fila->registro_desde ?? null;
+        $hasta = $fila->registro_hasta ?? null;
+
+        return [
+            'registro_desde' => $desde,
+            'registro_hasta' => $hasta,
+            'registro_desde_legible' => $desde !== null ? Carbon::parse($desde)->format('d/m/Y') : null,
+            'registro_hasta_legible' => $hasta !== null ? Carbon::parse($hasta)->format('d/m/Y') : null,
+            'solicitudes_totales' => (int) ($fila->solicitudes_totales ?? 0),
+        ];
+    }
+
+    /**
+     * Renglón de detalle de una solicitud.
+     *
+     * @param \Illuminate\Support\Collection<int,\App\Models\SolicitudPuntualItem> $items
+     * @return array<string,mixed>
+     */
+    private function detalleDe(SolicitudPuntual $solicitud, $items): array
+    {
+        $estadoFila = $solicitud->estado();
+        $fecha = (string) $solicitud->fecha;
+
+        return [
+            'id' => (int) $solicitud->id,
+            'links' => $this->linksDe($solicitud, $items),
+            'fecha' => $fecha,
+            'fecha_legible' => Carbon::parse($fecha)->format('d/m/Y'),
+            'hora_inicio' => substr((string) $solicitud->hora_inicio, 0, 8),
+            'hora_fin' => substr((string) $solicitud->hora_fin, 0, 8),
+            'duracion_minutos' => (int) $solicitud->duracion_minutos,
+            'modo' => (string) $solicitud->modo,
+            'medio' => (string) ($solicitud->medio?->name ?? '—'),
+            'media_kind' => (string) ($solicitud->medio?->media_kind ?? ''),
+            'archivos' => (int) $solicitud->archivos_total,
+            'bytes' => (int) $solicitud->bytes_total,
+            'enlaces' => (int) $solicitud->links_total,
+            'estado' => $estadoFila,
+            'motivo' => (string) $solicitud->motivo,
         ];
     }
 
@@ -169,6 +408,19 @@ class PuntualReportService
         $lineas[] = 'Generado:  ' . now()->format('d/m/Y H:i');
         $lineas[] = 'Periodo:   ' . $this->periodo($reporte);
         $lineas[] = 'Filtro:    ' . $this->etiquetaEstado((string) $reporte['estado']);
+
+        $cobertura = $reporte['cobertura'] ?? null;
+
+        if (is_array($cobertura) && (int) ($cobertura['solicitudes_totales'] ?? 0) > 0) {
+            $lineas[] = sprintf(
+                'Registro:  %s a %s · %d solicitudes en total · %d en el periodo',
+                $this->fecha($cobertura['registro_desde'] ?? null),
+                $this->fecha($cobertura['registro_hasta'] ?? null),
+                (int) $cobertura['solicitudes_totales'],
+                (int) ($cobertura['solicitudes_periodo'] ?? 0)
+            );
+        }
+
         $lineas[] = '';
         $lineas[] = sprintf(
             'TOTALES:   %d %s · %d %s · %d minutos · %d archivos · %s',
@@ -299,9 +551,13 @@ class PuntualReportService
      * uno. El panel de control los muestra para que el operador pueda abrir
      * el material exacto que se entregó.
      *
+     * Los `items` llegan YA cargados (consulta acotada a las solicitudes cuyo
+     * detalle se devuelve): no se vuelve a consultar por fila.
+     *
+     * @param \Illuminate\Support\Collection<int,\App\Models\SolicitudPuntualItem> $items
      * @return list<array{nombre:string,url:string,inicio:?string}>
      */
-    private function linksDe(SolicitudPuntual $solicitud): array
+    private function linksDe(SolicitudPuntual $solicitud, $items): array
     {
         $links = [];
 
@@ -319,8 +575,6 @@ class PuntualReportService
         }
 
         // Modo franja: un enlace por archivo.
-        $items = $solicitud->relationLoaded('items') ? $solicitud->items : $solicitud->items()->with('share')->get();
-
         foreach ($items as $item) {
             $share = $item->share;
 
@@ -378,10 +632,31 @@ class PuntualReportService
 
     private function periodo(array $reporte): string
     {
-        $desde = $reporte['desde'] !== null ? Carbon::parse($reporte['desde'])->format('d/m/Y') : 'sin limite';
-        $hasta = $reporte['hasta'] !== null ? Carbon::parse($reporte['hasta'])->format('d/m/Y') : 'hoy';
+        $ventana = $reporte['ventana'] ?? [];
+        $desde = $ventana['desde'] ?? $reporte['desde'] ?? null;
+        $hasta = $ventana['hasta'] ?? $reporte['hasta'] ?? null;
 
-        return "{$desde} a {$hasta}";
+        if ($desde === null && $hasta === null) {
+            $texto = 'todo el registro';
+        } elseif ($hasta === null) {
+            $texto = 'desde ' . Carbon::parse($desde)->format('d/m/Y');
+        } elseif ($desde === null) {
+            $texto = 'hasta ' . Carbon::parse($hasta)->format('d/m/Y');
+        } else {
+            $texto = Carbon::parse($desde)->format('d/m/Y') . ' a ' . Carbon::parse($hasta)->format('d/m/Y');
+        }
+
+        $origen = (string) ($ventana['origen'] ?? 'filtro');
+
+        if ($origen === 'por_defecto') {
+            $texto .= ' (ventana por defecto)';
+        } elseif ($origen === 'sin_ventana') {
+            $texto .= ' (sin ventana)';
+        } elseif (str_starts_with($origen, 'preset:')) {
+            $texto .= ' (preset ' . substr($origen, strlen('preset:')) . ')';
+        }
+
+        return $texto;
     }
 
     private function fecha(?string $valor): string

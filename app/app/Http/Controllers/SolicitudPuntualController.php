@@ -392,7 +392,12 @@ class SolicitudPuntualController extends Controller
             return response()->json(['error' => 'Forbidden'], 403);
         }
 
-        $reporte = $this->reportes->porCliente($this->filtrosReporte($request));
+        // El TXT NO acota el detalle: es una descarga, no un payload de
+        // navegador, y ahí tienen que quedar TODAS las filas del período
+        // (es el artefacto que se archiva y se cobra).
+        $reporte = $this->reportes->porCliente(
+            $this->filtrosReporte($request) + ['detalle_limite' => 0]
+        );
         $contenido = $this->reportes->toTxt($reporte);
         $nombre = $this->reportes->nombreArchivo($reporte);
 
@@ -434,7 +439,7 @@ class SolicitudPuntualController extends Controller
     }
 
     /**
-     * @return array{desde:?string,hasta:?string,estado:string,user_id:?int}
+     * @return array{desde:?string,hasta:?string,estado:string,user_id:?int,preset:?string}
      */
     private function filtrosReporte(Request $request): array
     {
@@ -443,6 +448,7 @@ class SolicitudPuntualController extends Controller
             'hasta' => $request->query('hasta') !== null ? (string) $request->query('hasta') : null,
             'estado' => (string) $request->query('estado', 'todas'),
             'user_id' => $request->query('user_id') !== null ? (int) $request->query('user_id') : null,
+            'preset' => $request->query('preset') !== null ? (string) $request->query('preset') : null,
         ];
     }
 

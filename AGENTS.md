@@ -2883,6 +2883,84 @@ Comandos: `medios:bootstrap` (siembra los canales planos) y
 Emisoras 01/02/03/04). Los dos son informe por defecto y escriben solo con
 `--apply --yes`. La UI y la consola comparten `MedioCatalogService`.
 
+## La ventana del panel "Control por cliente" (change `solicitud-puntual-control-ventana`, 2026-12-02)
+
+La pestaña "Control por cliente" (`/solicitud-puntual/control`, solo admin)
+**NO muestra todo el registro**: mira una VENTANA.
+
+### Por qué
+
+El reporte agregado por cliente con `items.share` eager-loaded para todas las
+solicitudes hace que el payload crezca con el histórico. Con 3 años de
+registro la pantalla deja de ser usable. Antes el panel no tenía ventana
+ninguna: los dos campos de fecha nacían vacíos y eso significaba "todo".
+
+### La precedencia (en `PuntualReportService::resolverVentana()`)
+
+```
+fechas explícitas (desde/hasta)  >  preset  >  ventana por defecto (45 días)
+```
+
+- `puntual.control.default_days` = **45** (`PUNTUAL_CONTROL_DEFAULT_DAYS`).
+  45 días cubre la retención del catálogo de material (~48 días).
+- `puntual.control.period_presets`: `45d` · `3m` · `6m` · `1a` · `todo`.
+  `todo` = sin filtro de fecha. Un preset **desconocido** cae a la ventana por
+  defecto (vocabulario cerrado: nunca se ignora en silencio).
+- La ventana se resuelve SIEMPRE en el servidor: el JSON y el TXT exportado
+  usan la misma, así que el archivo que se archiva corresponde a lo que se ve
+  en pantalla.
+
+### El testigo de cobertura
+
+La respuesta lleva `cobertura` con el alcance del **REGISTRO COMPLETO**
+(`registro_desde`, `registro_hasta`, `solicitudes_totales`) y el del período
+(`solicitudes_periodo`). La interfaz lo muestra arriba:
+
+```
+Registro completo: 14/10/2026 → 27/11/2026 · 17 solicitudes en total · Mostrando: los últimos 45 días (por defecto)
+```
+
+Es el mismo patrón del testigo de cobertura del módulo de Soporte
+(`coverageFor()`): informar es mejor que bloquear.
+
+### El detalle se acota, los agregados NO
+
+| | |
+|---|---|
+| Totales (solicitudes, minutos, archivos, bytes) | **exactos** sobre todo el período: son los que se cobran |
+| Detalle por cliente | acotado a `puntual.control.max_detalle_por_cliente` (50) |
+
+El payload lo declara (`detalle_total`, `detalle_mostrado`,
+`detalle_completo`) y la interfaz avisa en ámbar. El TXT exportado **no se
+acota** (`detalle_limite => 0`): es una descarga, no un payload de navegador.
+
+Los `items` (y sus `shares`) se cargan en una **segunda consulta acotada** a
+las solicitudes cuyo detalle se devuelve. Eager-loadearlos para todas las del
+período es justo lo que se quería evitar.
+
+### Índice
+
+`idx_solicitud_puntual_fecha` (migración `2026_12_02_090000`). Antes el
+filtro por período no tenía índice que lo sirviera: `(medio_id, fecha)`
+obliga a recorrer el índice entero (medido con 60.000 filas: costo 1024 vs
+691 del dedicado). El filtro usa comparación de rango directo
+(`fecha >= ? AND fecha <= ?`), no `whereDate()`.
+
+### Verificación
+
+```bash
+cd app
+php tests/harness_solicitud_puntual.php    # ventana, presets, testigo, truncado, índice
+php tests/harness_route_contract.php
+php tests/tailwind_coverage_check.php
+```
+
+### Rollback
+
+`git revert` de los commits del change + `php artisan migrate:rollback --step=1`
+(quita el índice). Sin estado persistente: la ventana es una regla de
+configuración, no un dato.
+
 ## Catálogo de medios: TV, Radio y Prensa (change `catalogo-medios-tv-radio-prensa`, 2026-11-20)
 
 El módulo de administración `/admin/medios` se llama **"Catálogo de medios"**
