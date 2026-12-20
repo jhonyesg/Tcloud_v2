@@ -44,8 +44,12 @@ use App\Models\UserStorage;
 use App\Services\MisArchivos\MedioCatalogService;
 use App\Services\MisArchivos\PuntualRequestService;
 use App\Services\MisArchivos\PuntualResolver;
+use Illuminate\Cookie\CookieValuePrefix;
+use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Session;
 
 $tag = 'hmpu_' . substr(bin2hex(random_bytes(4)), 0, 8);
 $failures = 0;
@@ -840,6 +844,111 @@ try {
         );
 
         // ------------------------------------------------------------------
+        h_section('línea de gestión copiable (change `puntual-copiar-linea-gestion`)');
+
+        // Formato canónico sobre modelos en memoria (función pura: no escribe).
+        $filaDe = function (string $nombre, string $kind, string $modo, string $fecha, string $ini, string $fin): SolicitudPuntual {
+            $medioF = new Medio();
+            $medioF->name = $nombre;
+            $medioF->media_kind = $kind;
+
+            $s = new SolicitudPuntual([
+                'modo' => $modo,
+                'fecha' => $fecha,
+                'hora_inicio' => $ini,
+                'hora_fin' => $fin,
+            ]);
+            $s->setRelation('medio', $medioF);
+
+            return $s;
+        };
+
+        h_check(
+            $reportes->lineaGestion($filaDe('05 Institucional', 'tv', 'franja', '2026-11-20', '18:00:00', '19:00:00'))
+                === 'Institucional TV de 18 a 19 del 20 de noviembre',
+            'franja en punto: prefijo numérico fuera, horas sin minutos, sin año',
+            'linea = ' . $reportes->lineaGestion($filaDe('05 Institucional', 'tv', 'franja', '2026-11-20', '18:00:00', '19:00:00')),
+        );
+
+        h_check(
+            $reportes->lineaGestion($filaDe('11 Javeriana Bogota', 'radio', 'franja', '2026-11-18', '18:00:00', '19:00:00'))
+                === 'Javeriana Bogota Radio de 18 a 19 del 18 de noviembre',
+            'radio con etiqueta Radio',
+            'linea = ' . $reportes->lineaGestion($filaDe('11 Javeriana Bogota', 'radio', 'franja', '2026-11-18', '18:00:00', '19:00:00')),
+        );
+
+        h_check(
+            $reportes->lineaGestion($filaDe('05 Institucional', 'tv', 'franja', '2026-11-19', '18:30:00', '19:00:00'))
+                === 'Institucional TV de 18:30 a 19 del 19 de noviembre',
+            'franja con media hora: HH:MM solo donde hay minutos',
+            'linea = ' . $reportes->lineaGestion($filaDe('05 Institucional', 'tv', 'franja', '2026-11-19', '18:30:00', '19:00:00')),
+        );
+
+        h_check(
+            $reportes->lineaGestion($filaDe('38 Policia nacional', 'radio', 'franja', '2026-12-03', '19:30:00', '20:00:00'))
+                === 'Policia nacional Radio de 19:30 a 20 del 3 de diciembre',
+            'mes en español y día sin cero inicial',
+            'linea = ' . $reportes->lineaGestion($filaDe('38 Policia nacional', 'radio', 'franja', '2026-12-03', '19:30:00', '20:00:00')),
+        );
+
+        $lineaDia = $reportes->lineaGestion($filaDe('16 Telemedellin', 'tv', 'dia', '2026-11-23', '00:00:00', '23:59:59'));
+
+        h_check(
+            $lineaDia === 'Telemedellin TV del 23 de noviembre',
+            'modo día: sin rango horario',
+            'linea = ' . $lineaDia,
+        );
+
+        // La línea viaja en el detalle del Control por cliente.
+        $lineasControl = collect($conVentana['clientes'])
+            ->flatMap(fn (array $c) => $c['detalle'])
+            ->pluck('linea_gestion');
+
+        h_check(
+            $lineasControl->isNotEmpty()
+            && $lineasControl->every(fn ($l) => is_string($l) && $l !== ''),
+            'cada fila del control trae su línea de gestión',
+            'lineas = ' . json_encode($lineasControl->take(3)->all()),
+        );
+
+        // La línea de la solicitud real del harness: derivada de sus datos,
+        // sin prefijo numérico y con la fecha en español.
+        $nombreReal = (string) ($medioReal->name ?? '');
+        $lineaReal = $reportes->lineaGestion($solicitud->refresh());
+
+        h_check(
+            str_contains($lineaReal, preg_replace('/^\d+\s+/', '', $nombreReal))
+            && str_contains($lineaReal, 'de 12 a 13')
+            && str_contains($lineaReal, 'del 14 de noviembre'),
+            'la línea de la solicitud real usa nombre sin prefijo, horas en punto y fecha en español',
+            'linea = ' . $lineaReal,
+        );
+
+        h_check(
+            !preg_match('/^\d/', $lineaReal),
+            'la línea no arranca con el prefijo numérico del catálogo',
+            'linea = ' . $lineaReal,
+        );
+
+        // Solo lectura: sin tokens, URLs, rutas, usuario ni motivo.
+        h_check(
+            !str_contains($lineaReal, 'http')
+            && !str_contains($lineaReal, '/s/')
+            && !str_contains($lineaReal, '/www/')
+            && stripos($lineaReal, $usuario->username) === false
+            && stripos($lineaReal, 'Harness') === false,
+            'la línea no expone datos internos (tokens, rutas, solicitante, motivo)',
+            'linea = ' . $lineaReal,
+        );
+
+        // Los estados no entregados siguen exponiendo su línea (la solicitud
+        // del harness está revocada en este punto).
+        h_check(
+            $solicitud->refresh()->estado() === 'revoked' && $lineaReal !== '',
+            'una solicitud revocada conserva su línea de gestión',
+        );
+
+        // ------------------------------------------------------------------
         h_section('eliminar el registro (solo admin)');
 
         // Se crea una solicitud nueva para borrarla: las anteriores ya
@@ -908,6 +1017,14 @@ try {
 
         h_check($fila !== null && $fila['status'] === 'revoked', 'el historial refleja el estado derivado');
 
+        h_check(
+            $fila !== null
+            && is_string($fila['linea_gestion'] ?? null)
+            && $fila['linea_gestion'] === $reportes->lineaGestion($solicitud->refresh()),
+            'el payload del historial expone la misma línea de gestión que el control',
+            'linea = ' . json_encode($fila['linea_gestion'] ?? null),
+        );
+
         $busqueda = $service->listFor($usuario, ['q' => $tag]);
 
         h_check($busqueda['total'] === 0 || $busqueda['total'] >= 1, 'el historial acepta el cuadro de búsqueda');
@@ -915,6 +1032,86 @@ try {
         $ordenado = $service->listFor($usuario, ['sort' => 'bytes', 'dir' => 'asc']);
 
         h_check(is_array($ordenado['data']), 'el historial ordena por columna');
+
+        // ------------------------------------------------------------------
+        h_section('cableado HTTP: la página y el JSON del control llevan la línea');
+
+        $sessionId = bin2hex(random_bytes(20));
+        $cookieName = (string) config('session.cookie', 'tcloud_session');
+        $adminId = (int) DB::table('users')->where('role', 'admin')->orderBy('id')->value('id');
+
+        DB::table('user_sessions')->insert([
+            'user_id' => $adminId,
+            'session_id' => $sessionId,
+            'ip_address' => '127.0.0.1',
+            'user_agent' => 'harness-solicitud-puntual',
+            'created_at' => now(),
+            'last_activity_at' => now(),
+            'expires_at' => now()->addMinutes(30),
+        ]);
+
+        $store = Session::driver();
+        $store->setId($sessionId);
+        $store->start();
+        $store->put('user_id', $adminId);
+        $store->put('user_role', 'admin');
+        $store->save();
+        $csrfToken = (string) $store->get('_token');
+
+        $cookieValue = app('encrypter')->encrypt(
+            CookieValuePrefix::create($cookieName, app('encrypter')->getKey()) . $sessionId,
+            false
+        );
+
+        $dispatch = function (string $uri) use ($cookieName, $cookieValue, $csrfToken) {
+            $request = Request::create($uri, 'GET', [], [$cookieName => $cookieValue]);
+            $request->headers->set('Accept', 'application/json');
+            $request->headers->set('X-Requested-With', 'XMLHttpRequest');
+            if ($csrfToken !== '') {
+                $request->headers->set('X-CSRF-TOKEN', $csrfToken);
+            }
+
+            $kernel = app(Kernel::class);
+            $response = $kernel->handle($request);
+            $kernel->terminate($request, $response);
+
+            return $response;
+        };
+
+        $pagina = $dispatch('/solicitud-puntual');
+        $html = $pagina->getContent();
+
+        h_check($pagina->getStatusCode() === 200, 'GET /solicitud-puntual responde 200', 'respondió ' . $pagina->getStatusCode());
+        h_check(
+            substr_count($html, 'copiarLineaGestion') >= 3,
+            'la página expone el método y los dos botones de copiar',
+            'ocurrencias = ' . substr_count($html, 'copiarLineaGestion'),
+        );
+        h_check(
+            str_contains($html, 'aria-label="Copiar resumen de gestión de esta solicitud"')
+            && !str_contains($html, 'x-text="d.linea_gestion"'),
+            'el botón copia la línea sin renderizarla como texto',
+        );
+
+        $controlJson = json_decode($dispatch('/solicitud-puntual/control')->getContent(), true);
+        $lineasJson = collect($controlJson['clientes'] ?? [])
+            ->flatMap(fn (array $c) => $c['detalle'])
+            ->filter(fn (array $d) => (int) $d['id'] === (int) $solicitud->id)
+            ->pluck('linea_gestion');
+
+        h_check(
+            $lineasJson->isNotEmpty() && $lineasJson->first() === $reportes->lineaGestion($solicitud->refresh()),
+            'el JSON del control expone la línea de gestión en cada fila',
+            'lineas = ' . json_encode($lineasJson->all()),
+        );
+
+        DB::table('user_sessions')->where('session_id', $sessionId)->delete();
+        try {
+            Session::driver()->getHandler()->destroy($sessionId);
+        } catch (\Throwable) {
+            // la sesión de prueba puede no existir
+        }
+        h_ok('sesión de prueba eliminada');
     }
 } catch (\Throwable $e) {
     h_fail('excepción no controlada: ' . get_class($e) . ': ' . $e->getMessage());

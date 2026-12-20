@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use App\Models\User;
 use App\Services\Dashboard\DashboardDataProvider;
+use App\Services\Guias\GuiaPlataformaService;
 
 class DashboardController extends Controller
 {
@@ -84,6 +85,7 @@ class DashboardController extends Controller
                 'user' => $user,
                 'personalStorageId' => $this->personalStorageId($user),
                 'instructivos' => $this->scanInstructivos(),
+                'guia' => GuiaPlataformaService::paraFrontend($user),
             ]);
         }
 
@@ -118,6 +120,7 @@ class DashboardController extends Controller
             ],
             'personalStorageId' => $this->personalStorageId($user),
             'instructivos' => $this->scanInstructivos(),
+            'guia' => GuiaPlataformaService::paraFrontend($user),
         ]);
     }
 }

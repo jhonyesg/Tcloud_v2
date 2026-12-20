@@ -388,6 +388,7 @@ class PuntualReportService
             'enlaces' => (int) $solicitud->links_total,
             'estado' => $estadoFila,
             'motivo' => (string) $solicitud->motivo,
+            'linea_gestion' => $this->lineaGestion($solicitud),
         ];
     }
 
@@ -544,6 +545,90 @@ class PuntualReportService
             default:
                 break;
         }
+    }
+
+    /**
+     * Etiquetas de tipo de medio para la línea de gestión.
+     *
+     * @var array<string, string>
+     */
+    private const KIND_LABEL = [
+        'tv' => 'TV',
+        'radio' => 'Radio',
+    ];
+
+    /**
+     * Nombres de mes en español para la línea de gestión.
+     *
+     * Arreglo fijo y no `translatedFormat()`: la línea no debe depender de
+     * que el locale de Carbon esté en español.
+     *
+     * @var list<string>
+     */
+    private const MESES = [
+        'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+        'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+    ];
+
+    /**
+     * Línea de gestión de una solicitud: el resumen corto y copiable que
+     * resume lo pedido sin exponer datos internos (ver change
+     * `puntual-copiar-linea-gestion`).
+     *
+     * Formato canónico:
+     *   franja: `Institucional TV de 18 a 19 del 20 de noviembre`
+     *   día:    `Institucional TV del 23 de noviembre`
+     *
+     * Reglas: el nombre pierde SOLO el prefijo numérico del catálogo
+     * (`05 Institucional` -> `Institucional`), el resto se conserva tal
+     * como está declarado; la hora omite los minutos cuando es en punto y
+     * nunca muestra segundos; el mes va en español y la fecha NO incluye
+     * el año.
+     */
+    public function lineaGestion(SolicitudPuntual $solicitud): string
+    {
+        $nombre = $this->nombreSinPrefijo((string) ($solicitud->medio?->name ?? ''));
+        $kind = self::KIND_LABEL[(string) ($solicitud->medio?->media_kind ?? '')] ?? '';
+
+        $fecha = Carbon::parse((string) $solicitud->fecha);
+        $fechaTexto = 'del ' . (int) $fecha->format('j') . ' de ' . self::MESES[(int) $fecha->format('n') - 1];
+
+        $partes = [$nombre];
+
+        if ($kind !== '') {
+            $partes[] = $kind;
+        }
+
+        if ($solicitud->modo !== SolicitudPuntual::MODO_DIA) {
+            $partes[] = 'de ' . $this->horaCorta((string) $solicitud->hora_inicio)
+                . ' a ' . $this->horaCorta((string) $solicitud->hora_fin);
+        }
+
+        $partes[] = $fechaTexto;
+
+        return implode(' ', $partes);
+    }
+
+    /**
+     * Nombre del medio para la línea de gestión: sin el prefijo numérico
+     * del catálogo, el resto intacto.
+     */
+    private function nombreSinPrefijo(string $nombre): string
+    {
+        return (string) preg_replace('/^\d+\s+/', '', $nombre);
+    }
+
+    /**
+     * Hora para la línea de gestión: `18:00:00` -> `18`, `18:30:00` -> `18:30`.
+     * Nunca segundos.
+     */
+    private function horaCorta(string $hora): string
+    {
+        $partes = explode(':', $hora);
+        $horaParte = str_pad($partes[0] ?? '0', 2, '0', STR_PAD_LEFT);
+        $minutos = $partes[1] ?? '00';
+
+        return $minutos === '00' ? (string) (int) $horaParte : $horaParte . ':' . $minutos;
     }
 
     /**

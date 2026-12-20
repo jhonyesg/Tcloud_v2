@@ -18,6 +18,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'role'              => \App\Http\Middleware\CheckRole::class,
             'session.tracker'   => \App\Http\Middleware\SessionTracker::class,
             'misavisos'         => \App\Http\Middleware\EnsureMisAvisosEnabled::class,
+            'soporte'           => \App\Http\Middleware\EnsureSoporteEnabled::class,
             'throttle'          => \Illuminate\Routing\Middleware\ThrottleRequests::class,
             'audit.admin.action' => \App\Http\Middleware\AuditAdminAction::class,
         ]);
@@ -29,6 +30,24 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {
+        // Modulo Soporte (change `soporte-tiempos-respuesta`): los intentos de
+        // acceso fuera del alcance del usuario se traducen a un 403 EXPLICITO
+        // con el motivo. Nunca a una lista vacia con 200, que ocultaria el
+        // intento y haria imposible diagnosticar un mapeo mal declarado.
+        $exceptions->render(function (\App\Services\Soporte\SoporteForbiddenException $e, $request) {
+            $status = $e->status();
+
+            if ($status === 404) {
+                return $request->expectsJson()
+                    ? response()->json(['error' => $e->getMessage()], 404)
+                    : abort(404, $e->getMessage());
+            }
+
+            return $request->expectsJson()
+                ? response()->json(['error' => $e->getMessage()], 403)
+                : abort(403, $e->getMessage());
+        });
+
         // Con el indice unico files_storage_provider_id_path_unique restaurado,
         // varios File::create que antes pasaban en silencio pueden lanzar una
         // violacion de unicidad al competir dos peticiones por la misma ruta

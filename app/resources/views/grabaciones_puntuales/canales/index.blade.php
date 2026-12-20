@@ -45,6 +45,34 @@
     </div>
 </div>
 
+{{-- Acompañamiento con IA: nota de alcance de la extracción de link --}}
+<div class="mb-5 rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-50 via-sky-50 to-white p-4 sm:p-5 shadow-sm">
+    <div class="flex items-start gap-3 sm:gap-4">
+        <div class="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-indigo-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+            <i class="fas fa-wand-magic-sparkles"></i>
+        </div>
+        <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+                <p class="text-sm sm:text-base font-semibold text-slate-800">Acompañamiento con IA para actualizar tus registros</p>
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-indigo-100 text-indigo-700">
+                    <i class="fas fa-wand-magic-sparkles text-[9px]"></i> Apoyo con IA
+                </span>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+                Al pulsar <span class="font-semibold text-slate-700">Editar</span> en un canal, pega el link de la página donde escuchas la emisora y la IA te ayuda a encontrar y actualizar el link del streaming. Siempre te pedimos confirmación antes de reemplazar el actual.
+            </p>
+            <div class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs text-slate-600">
+                <span class="inline-flex items-center gap-1.5">
+                    <i class="fas fa-radio text-emerald-600"></i> Aplica solo para emisoras
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                    <i class="fas fa-tv text-purple-600"></i> También para TV (solo canales de TV): ~80 % de los medios de streaming visibles desde Internet
+                </span>
+            </div>
+        </div>
+    </div>
+</div>
+
 {{-- Barra de búsqueda --}}
 <div class="mb-4 relative">
     <i class="fas fa-search absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 text-sm"></i>

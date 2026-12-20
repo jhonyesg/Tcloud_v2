@@ -221,11 +221,36 @@
                         <span x-show="sidebarOpen" x-transition class="font-medium text-sm">Solicitud Puntual</span>
                     </a>
 
+                    {{-- Grabación a demanda (change `grabacion-a-demanda`): para TODOS los
+                         usuarios autenticados, sin flag ni mapa de habilitación. Al lado
+                         de Solicitud Puntual porque son los dos flujos de "pedir material". --}}
+                    <a href="/grabacion-a-demanda" data-nav-path="/grabacion-a-demanda"                       class="nav-link flex items-center gap-3 mx-2 px-3 py-2.5 rounded-lg transition-colors text-brand-200 hover:bg-brand-700 hover:text-white {{ request()->is('grabacion-a-demanda*') ? 'bg-brand-700 text-white' : '' }}">
+                        <i class="nav-icon fas fa-record-vinyl w-5 text-center text-brand-300"></i>
+                        <span x-show="sidebarOpen" x-transition class="font-medium text-sm">Grabación a demanda</span>
+                    </a>
+
+                    {{-- Soporte y Tiempos de Respuesta (change `soporte-tiempos-respuesta`).
+                         La entrada existe SOLO si el usuario tiene una fila habilitada en
+                         `tk_client_user` (o es admin). La habilitacion ES el mapeo: no hay un
+                         flag separado que pueda desincronizarse. Ver EnsureSoporteEnabled. --}}
+                    @if(isset($soporteEnabled) && $soporteEnabled)
+                    <a href="/soporte" data-nav-path="/soporte"                       class="nav-link flex items-center gap-3 mx-2 px-3 py-2.5 rounded-lg transition-colors text-brand-200 hover:bg-brand-700 hover:text-white {{ request()->is('soporte*') ? 'bg-brand-700 text-white' : '' }}">
+                        <i class="nav-icon fas fa-headset w-5 text-center text-brand-300"></i>
+                        <span x-show="sidebarOpen" x-transition class="font-medium text-sm">Soporte</span>
+                    </a>
+                    @endif
+
                     @if(session('user_role') === 'admin')
                     <div class="px-3 mt-6 mb-2" x-show="sidebarOpen">
                         <span class="text-xs font-semibold text-brand-400 uppercase tracking-wider">Administración</span>
                     </div>
                     <div x-show="!sidebarOpen" class="mx-2 my-3 border-t border-brand-800"></div>
+
+                    {{-- Administracion del modulo de soporte: mapeo usuario <-> cliente remoto. --}}
+                    <a href="/admin/soporte" data-nav-path="/admin/soporte"                       class="nav-link flex items-center gap-3 mx-2 px-3 py-2.5 rounded-lg transition-colors text-brand-200 hover:bg-brand-800 hover:text-white {{ request()->is('admin/soporte*') ? 'bg-brand-700 text-white' : '' }}">
+                        <i class="nav-icon fas fa-headset w-5 text-center text-brand-300"></i>
+                        <span x-show="sidebarOpen" x-transition class="font-medium text-sm">Soporte</span>
+                    </a>
 
                     <a href="/admin/users" data-nav-path="/admin/users"                       class="nav-link flex items-center gap-3 mx-2 px-3 py-2.5 rounded-lg transition-colors text-brand-200 hover:bg-brand-800 hover:text-white">
                         <i class="nav-icon fas fa-users w-5 text-center text-brand-300"></i>

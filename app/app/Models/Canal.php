@@ -25,10 +25,17 @@ class Canal extends Model
         'ffmpeg_args_post',
         'formato_salida',
         'activo',
+        'pool',
+        'pool_rol',
+        'temporal',
+        'pool_ultimo_uso_at',
+        'pool_mantener_hasta',
     ];
 
     protected $casts = [
         'activo' => 'boolean',
+        'pool_ultimo_uso_at' => 'datetime',
+        'pool_mantener_hasta' => 'datetime',
     ];
 
     public function grabador(): BelongsTo

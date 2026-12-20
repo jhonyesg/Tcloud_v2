@@ -114,6 +114,26 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->group(function () {
     Route::post('/external-sites/{externalSite}/users', [App\Http\Controllers\ExternalSiteController::class, 'assignUser']);
     Route::delete('/external-sites/{externalSite}/users/{user}', [App\Http\Controllers\ExternalSiteController::class, 'removeUser']);
 
+
+    // ── Soporte y Tiempos de Respuesta (change `soporte-tiempos-respuesta`) ──
+    //
+    // Panel de administración del módulo. Aquí el operador DECLARA el mapeo
+    // usuario ↔ cliente remoto y medio ↔ storage. El sync y la UI de cliente
+    // nunca escriben estas tablas.
+    Route::prefix('soporte')->group(function () {
+        Route::get('/', [App\Http\Controllers\Admin\SoporteAdminController::class, 'index'])->name('admin.soporte.index');
+        Route::get('/data', [App\Http\Controllers\Admin\SoporteAdminController::class, 'data'])->name('admin.soporte.data');
+        Route::get('/sugerencias', [App\Http\Controllers\Admin\SoporteAdminController::class, 'suggestions'])->name('admin.soporte.suggestions');
+        Route::get('/medios', [App\Http\Controllers\Admin\SoporteAdminController::class, 'media'])->name('admin.soporte.media');
+        Route::post('/medios', [App\Http\Controllers\Admin\SoporteAdminController::class, 'storeMediaLink'])->name('admin.soporte.media.store');
+        Route::delete('/medios/{mediumNorm}', [App\Http\Controllers\Admin\SoporteAdminController::class, 'destroyMediaLink'])->where('mediumNorm', '.*')->name('admin.soporte.media.destroy');
+        Route::post('/asignaciones', [App\Http\Controllers\Admin\SoporteAdminController::class, 'store'])->name('admin.soporte.store');
+        Route::patch('/asignaciones/{id}', [App\Http\Controllers\Admin\SoporteAdminController::class, 'update'])->whereNumber('id')->name('admin.soporte.update');
+        Route::delete('/asignaciones/{id}', [App\Http\Controllers\Admin\SoporteAdminController::class, 'destroy'])->whereNumber('id')->name('admin.soporte.destroy');
+        Route::post('/sincronizar', [App\Http\Controllers\Admin\SoporteAdminController::class, 'sync'])->name('admin.soporte.sync');
+        Route::get('/sincronizar/{runId}', [App\Http\Controllers\Admin\SoporteAdminController::class, 'syncStatus'])->name('admin.soporte.sync.status');
+    });
+
 });
 
 Route::middleware(['auth', 'admin'])->group(function () {
@@ -173,6 +193,92 @@ Route::middleware('auth')->group(function () {
     // irreversible. Deja un snapshot en el log antes de borrar.
     Route::delete('/solicitud-puntual/{solicitud}/registro', [App\Http\Controllers\SolicitudPuntualController::class, 'eliminar'])->whereNumber('solicitud')->middleware('throttle:20,1');
 
+    // ── Grabación a demanda (change `grabacion-a-demanda`) ──────────────
+    //
+    // El cliente pega la página donde se emite un medio, el sistema resuelve
+    // el stream, dice si es grabable, reserva una franja en un slot libre del
+    // grabador y entrega enlaces de solo lectura del material de ESA franja.
+    // Sin flag ni mapa de habilitación: está disponible para todo usuario
+    // autenticado. Los enlaces del módulo son gestionados por su solicitud
+    // (ShareController::isRequestManaged los incluye).
+    Route::get('/grabacion-a-demanda', [App\Http\Controllers\GrabacionDemandaController::class, 'index'])->name('grabacion-a-demanda.index');
+    Route::post('/grabacion-a-demanda/analizar', [App\Http\Controllers\GrabacionDemandaController::class, 'analizar'])->middleware('throttle:30,1');
+    Route::post('/grabacion-a-demanda/analizar-progreso', [App\Http\Controllers\GrabacionDemandaController::class, 'analizarProgreso'])->middleware('throttle:30,1');
+    Route::get('/grabacion-a-demanda/busquedas', [App\Http\Controllers\GrabacionDemandaController::class, 'busquedas'])->middleware('throttle:60,1')->name('grabacion-a-demanda.busquedas');
+    Route::get('/grabacion-a-demanda/preview/{token}/{child?}', [App\Http\Controllers\GrabacionDemandaController::class, 'preview'])
+        ->where(['token' => '[A-Za-z0-9]+', 'child' => '[A-Za-z0-9]+'])
+        ->middleware('throttle:600,1')
+        ->name('grabacion-a-demanda.preview');
+    Route::get('/grabacion-a-demanda/disponibilidad', [App\Http\Controllers\GrabacionDemandaController::class, 'disponibilidad'])->middleware('throttle:60,1');
+    Route::post('/grabacion-a-demanda/reservas', [App\Http\Controllers\GrabacionDemandaController::class, 'store'])->middleware('throttle:20,1');
+    Route::get('/grabacion-a-demanda/reservas', [App\Http\Controllers\GrabacionDemandaController::class, 'historial'])->middleware('throttle:60,1');
+    Route::post('/grabacion-a-demanda/reservas/{reserva}/ampliar', [App\Http\Controllers\GrabacionDemandaController::class, 'ampliar'])->whereNumber('reserva')->middleware('throttle:20,1');
+    Route::delete('/grabacion-a-demanda/reservas/{reserva}', [App\Http\Controllers\GrabacionDemandaController::class, 'destroy'])->whereNumber('reserva')->middleware('throttle:30,1');
+
+    // Control administrativo: el cliente NO tiene esta pestaña (mismo
+    // patrón que Solicitud Puntual).
+    Route::get('/grabacion-a-demanda/control', [App\Http\Controllers\GrabacionDemandaController::class, 'control'])->middleware('throttle:60,1');
+    Route::get('/grabacion-a-demanda/control/clientes', [App\Http\Controllers\GrabacionDemandaController::class, 'clientes'])->middleware('throttle:60,1');
+    Route::get('/grabacion-a-demanda/control/exportar', [App\Http\Controllers\GrabacionDemandaController::class, 'exportar'])->middleware('throttle:20,1');
+
+    // ── Configuración del módulo (change `grabacion-ia-extractor`) ───────
+    //
+    // SOLO ADMIN, guard doble: middleware `admin` + isAdmin() dentro del
+    // controller. El gateway LiteLLM, los modelos y las tecnologías del
+    // extractor con IA se configuran desde aquí; la virtual key nunca viaja
+    // en claro (se enmascara).
+    Route::middleware('admin')->group(function () {
+        Route::get('/grabacion-a-demanda/config', [App\Http\Controllers\GrabacionDemandaController::class, 'config']);
+        Route::get('/grabacion-a-demanda/config/nodos', [App\Http\Controllers\GrabacionDemandaController::class, 'configNodos']);
+        Route::post('/grabacion-a-demanda/config/nodos/{canal}/activar', [App\Http\Controllers\GrabacionDemandaController::class, 'activarNodo'])->whereNumber('canal')->middleware('throttle:30,1');
+        Route::post('/grabacion-a-demanda/config/nodos/{canal}/desactivar', [App\Http\Controllers\GrabacionDemandaController::class, 'desactivarNodo'])->whereNumber('canal')->middleware('throttle:30,1');
+        Route::post('/grabacion-a-demanda/config', [App\Http\Controllers\GrabacionDemandaController::class, 'guardarConfig'])->middleware('throttle:30,1');
+        Route::get('/grabacion-a-demanda/config/modelos', [App\Http\Controllers\GrabacionDemandaController::class, 'modelos'])->middleware('throttle:20,1');
+        Route::post('/grabacion-a-demanda/config/probar', [App\Http\Controllers\GrabacionDemandaController::class, 'probar'])->middleware('throttle:10,1');
+        Route::get('/grabacion-a-demanda/skills', [App\Http\Controllers\GrabacionDemandaController::class, 'skills']);
+        Route::post('/grabacion-a-demanda/skills/{host}/desactivar', [App\Http\Controllers\GrabacionDemandaController::class, 'desactivarSkill'])->middleware('throttle:30,1');
+        Route::post('/grabacion-a-demanda/skills/{host}/re-entrenar', [App\Http\Controllers\GrabacionDemandaController::class, 'reentrenarSkill'])->middleware('throttle:30,1');
+    });
+
+    // ── Soporte y Tiempos de Respuesta (change `soporte-tiempos-respuesta`) ──
+    //
+    // El módulo NO consulta el microservicio en el request: todas las
+    // pantallas leen del espejo local `tk_*`. El middleware `soporte` exige
+    // una fila habilitada en `tk_client_user` (o rol admin, que tiene bypass
+    // deliberado). El alcance por cliente se aplica SIEMPRE en el servidor.
+    Route::middleware(['soporte'])->prefix('soporte')->group(function () {
+        Route::get('/', [App\Http\Controllers\SoporteController::class, 'index'])->name('soporte.index');
+        Route::get('/tablero', [App\Http\Controllers\SoporteController::class, 'dashboard'])->middleware('throttle:120,1')->name('soporte.dashboard');
+        Route::get('/tickets', [App\Http\Controllers\SoporteController::class, 'tickets'])->middleware('throttle:120,1')->name('soporte.tickets');
+        Route::get('/tickets/{id}', [App\Http\Controllers\SoporteController::class, 'ticket'])->whereNumber('id')->middleware('throttle:120,1')->name('soporte.ticket');
+        Route::get('/filtros', [App\Http\Controllers\SoporteController::class, 'filters'])->middleware('throttle:120,1')->name('soporte.filters');
+        Route::get('/reportes', [App\Http\Controllers\SoporteController::class, 'reports'])->middleware('throttle:120,1')->name('soporte.reports');
+
+        // Control por cliente: SOLO admin. La guarda se repite dentro del
+        // controller ademas del middleware.
+        // Doble guarda: middleware `admin` + comprobacion dentro del controller.
+        Route::get('/control', [App\Http\Controllers\SoporteController::class, 'control'])->middleware(['admin', 'throttle:60,1'])->name('soporte.control');
+        Route::get('/control/exportar', [App\Http\Controllers\SoporteController::class, 'export'])->middleware(['admin', 'throttle:20,1'])->name('soporte.control.export');
+
+        // Correccion manual del tiempo: la UNICA escritura del modulo, y la
+        // unica que sale hacia el origen (PATCH ticket). Solo admin.
+        Route::patch('/tickets/{id}/correccion', [App\Http\Controllers\SoporteController::class, 'correctTicket'])
+            ->whereNumber('id')->middleware(['admin', 'throttle:30,1'])->name('soporte.tickets.correct');
+        Route::delete('/tickets/{id}/correccion', [App\Http\Controllers\SoporteController::class, 'clearTicketCorrection'])
+            ->whereNumber('id')->middleware(['admin', 'throttle:30,1'])->name('soporte.tickets.correct.clear');
+
+        // UNICO endpoint que consulta el origen, y solo cuando un admin lo
+        // pide explicitamente.
+        Route::get('/sync-status', [App\Http\Controllers\SoporteController::class, 'syncStatus'])->middleware(['admin', 'throttle:30,1'])->name('soporte.sync.status');
+
+        // Recálculo manual de relojes desde el tablero (solo admin): lanza
+        // `soporte:recompute-clocks` (+ sync --full opcional) en background
+        // y devuelve un runId para el polling. La guarda `admin` se repite
+        // dentro del controller (doble guarda, patrón de /control).
+        Route::post('/recompute', [App\Http\Controllers\SoporteController::class, 'recompute'])->middleware(['admin', 'throttle:10,1'])->name('soporte.recompute');
+        Route::get('/recompute/{runId}', [App\Http\Controllers\SoporteController::class, 'recomputeStatus'])->middleware(['admin', 'throttle:60,1'])->name('soporte.recompute.status');
+    });
+
     Route::resource('files', App\Http\Controllers\FileController::class)->only(['index', 'store', 'show', 'update', 'destroy']);
 
     // Papelera removida en change restore-mis-archivos-august
@@ -221,6 +327,7 @@ Route::middleware('auth')->group(function () {
         ]);
         Route::post('/canales/{canal}/ejecutar', [App\Http\Controllers\GrabacionesPuntuales\CanalController::class, 'ejecutar'])->name('canales.ejecutar');
         Route::get('/canales/{canal}/detalle', [App\Http\Controllers\GrabacionesPuntuales\CanalController::class, 'detalle'])->name('canales.detalle');
+        Route::post('/canales/{canal}/extraer-link', [App\Http\Controllers\GrabacionesPuntuales\CanalController::class, 'extraerLink'])->middleware('throttle:30,1')->name('canales.extraer-link');
         Route::get('/estado-grabaciones', [App\Http\Controllers\GrabacionesPuntuales\CanalController::class, 'estado'])->name('grabaciones.estado');
     });
 });

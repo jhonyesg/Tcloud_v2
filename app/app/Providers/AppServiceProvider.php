@@ -78,6 +78,7 @@ class AppServiceProvider extends ServiceProvider
                 $view->with('sidebarQuota', $this->emptyQuota());
                 $view->with('userExternalSites', collect());
                 $view->with('misAvisosEnabled', $misAvisosEnabled);
+                $view->with('soporteEnabled', false);
                 $view->with('correctionsPendingCount', $correctionsPendingCount);
                 $view->with('trashCounts', $trashCounts);
                 return;
@@ -88,6 +89,7 @@ class AppServiceProvider extends ServiceProvider
                 $view->with('sidebarQuota', $this->emptyQuota());
                 $view->with('userExternalSites', collect());
                 $view->with('misAvisosEnabled', $misAvisosEnabled);
+                $view->with('soporteEnabled', false);
                 $view->with('correctionsPendingCount', $correctionsPendingCount);
                 $view->with('trashCounts', $trashCounts);
                 return;
@@ -95,6 +97,20 @@ class AppServiceProvider extends ServiceProvider
 
             $userExternalSites = $user->externalSites()->where('enabled', true)->get();
             $view->with('userExternalSites', $userExternalSites);
+
+            // Modulo Soporte (change `soporte-tiempos-respuesta`).
+            // La habilitacion ES el mapeo: basta con que exista una fila
+            // habilitada en `tk_client_user`. El admin tiene bypass explicito
+            // (para poder configurar el modulo de los demas), y asi se evita
+            // el bug de `EnsureMisAvisosEnabled`, que deja fuera al segundo
+            // admin. Es una consulta indexada; no cuenta filas.
+            $soporteEnabled = ($user->role ?? null) === 'admin'
+                || \App\Models\Soporte\TkClientUser::query()
+                    ->where('user_id', $user->id)
+                    ->where('enabled', true)
+                    ->exists();
+
+            $view->with('soporteEnabled', $soporteEnabled);
 
             // Modulo IA — visibilidad "Mis Avisos" y badge "Correcciones" pendientes.
             $misAvisosEnabled = UserAlertsInteligente::where('user_id', $user->id)

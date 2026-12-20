@@ -15,6 +15,11 @@ Artisan::command('inspire', function () {
 // avisar. 30 min deja margen holgado sobre los ~4 min de ejecucion real.
 Schedule::command('storage:sync --all')->everyFifteenMinutes()->withoutOverlapping(30);
 
+// Grabación a demanda: enciende/apaga canales en los bordes de la ventana
+// y entrega el material. El servicio es idempotente; withoutOverlapping(5)
+// evita que un tick colgado (ffmpeg/NFS) se apile con el siguiente.
+Schedule::command('grabacion:tick')->everyMinute()->withoutOverlapping(5);
+
 // Watchdog de accesibilidad: detecta remontajes de discos externos y dispara
 // storage:reconcile paced. withoutOverlapping TTL 4 min: si el tick se cuelga,
 // el siguiente cae y libera el lock antes de los 5 min del schedule.
@@ -88,6 +93,25 @@ Schedule::command('dashboard:refresh-stats')->everyTenMinutes()->withoutOverlapp
 // request: este comando lo calcula en background y lo deja cacheado; la
 // pantalla solo lee la cache, que así es un hit siempre.
 Schedule::command('medios:refresh-roots')->everyFifteenMinutes()->withoutOverlapping(10);
+
+// ── Soporte y Tiempos de Respuesta (change `soporte-tiempos-respuesta`) ──
+//
+// Replica el microservicio de tickets en `tk_*` (PostgreSQL local). La primera
+// llamada de cada corrida es una HUELLA barata (`/admin/sync/status`, ~20 ms):
+// si no cambió nada, la corrida termina sin descargar. Full sync medido:
+// 1.686 tickets + 14.242 mensajes + 4.699 cambios en ~8 s.
+//
+// El módulo sirve TODAS sus pantallas desde el espejo: ningún request habla
+// con el origen. Si el microservicio cae, el módulo sigue mostrando el último
+// estado bueno con aviso de frescura.
+// Frecuencia desde config: SOPORTE_SYNC_INTERVAL_MINUTES (default 15).
+// Pedir 30 minutos equivale a dejar el default 15 (más fresco); el
+// `withoutOverlapping(14)` garantiza que una corrida de más de 15 min
+// no dispare la siguiente en paralelo.
+Schedule::command('soporte:sync')
+    ->cron('*/' . max(1, min(60, (int) config('soporte.sync_interval_minutes', 15))) . ' * * * *')
+    ->withoutOverlapping(14)
+    ->onOneServer();
 
 // Limpieza de logs de acceso a shares más antiguos de 90 días (corre 1 vez/semana)
 Schedule::command('shares:cleanup-logs --days=90')->weekly()->sundays()->at('03:00');

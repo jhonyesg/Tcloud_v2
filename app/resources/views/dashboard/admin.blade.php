@@ -28,6 +28,9 @@
         </button>
     </div>
 
+    <script src="/js/guia-plataforma.js?v=2"></script>
+    @include('dashboard.partials._guia_plataforma', ['guia' => $guia])
+
     <!-- Stats row -->
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 hover:shadow-md transition-shadow">
@@ -212,23 +215,6 @@
                     </div>
                 </a>
 
-                @if(count($instructivos) > 0)
-                <div class="pt-2 border-t border-slate-100">
-                    <p class="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-2">Instructivos</p>
-                    @foreach($instructivos as $doc)
-                    <button type="button" onclick="openInstructivo('{{ $doc['url'] }}')"
-                            class="flex items-center gap-3 p-3 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors text-left w-full mb-2">
-                        <div class="w-8 h-8 bg-red-600 rounded-lg flex items-center justify-center shrink-0">
-                            <i class="fas fa-file-pdf text-white text-xs"></i>
-                        </div>
-                        <div class="min-w-0">
-                            <p class="font-medium text-slate-800 text-xs truncate">{{ pathinfo($doc['name'], PATHINFO_FILENAME) }}</p>
-                            <p class="text-xs text-red-500">PDF · Click para abrir</p>
-                        </div>
-                    </button>
-                    @endforeach
-                </div>
-                @endif
             </div>
         </div>
     </div>
@@ -335,7 +321,7 @@ function startAdminDashboardTour() {
                 title: 'Panel de Administración',
                 content: 'Esta es la vista principal del sistema. Aquí ves <strong>métricas globales</strong> del sistema, ' +
                          '<strong>estadísticas de uso</strong>, acceso rápido a las funciones administrativas más usadas, ' +
-                         'y la sección de <strong>instructivos</strong> con la documentación oficial.',
+                         'y la <strong>Guía interactiva</strong> con un recorrido por módulos según tu perfil.',
                 icon: 'fa-tachometer-alt',
                 color: '#6366f1',
                 selector: null,
@@ -479,20 +465,15 @@ function startAdminDashboardTour() {
                 }
             },
             {
-                title: 'Instructivos (PDF)',
-                content: 'Documentación oficial en PDF con manuales de uso. ' +
-                         'Haz clic en cualquier PDF para abrirlo en una nueva pestaña. ' +
-                         'Esta sección se irá actualizando conforme evolucione la plataforma.',
-                icon: 'fa-book-open',
-                color: '#dc2626',
-                selector: function () {
-                    var btn = document.querySelector('button[onclick*="openInstructivo"]');
-                    return btn || null;
-                },
-                position: 'left',
+                title: 'Guía interactiva por módulos',
+                content: 'Aquí está la nueva guía: eliges un módulo del desplegable y ves capturas reales ' +
+                         'con explicaciones y casos de uso. Incluye tanto módulos de cliente como de administración.',
+                icon: 'fa-graduation-cap',
+                color: '#4654a8',
+                selector: '[data-dashboard-partial="guia-plataforma"]',
+                position: 'bottom',
                 onShow: function () {
-                    var btn = document.querySelector('button[onclick*="openInstructivo"]');
-                    if (btn) scrollTo(btn);
+                    scrollTo('[data-dashboard-partial="guia-plataforma"]');
                 }
             },
             {

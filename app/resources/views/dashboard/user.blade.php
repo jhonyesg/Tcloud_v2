@@ -15,6 +15,9 @@
         </button>
     </div>
 
+    <script src="/js/guia-plataforma.js?v=2"></script>
+    @include('dashboard.partials._guia_plataforma', ['guia' => $guia])
+
     <!-- Quick-access cards -->
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
         <a href="/files" class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 hover:shadow-md hover:border-brand-200 transition-all">
@@ -89,36 +92,6 @@
         @include('dashboard.partials._media-editor', ['context' => 'client', 'user' => $user, 'data' => $dashboardData['media_editor']])
         @include('dashboard.partials._mis-avisos', ['context' => 'client', 'user' => $user, 'data' => $dashboardData['mis_avisos']])
     </div>
-
-    @if(count($instructivos) > 0)
-    <div class="mb-6">
-        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
-            <div class="flex items-center gap-3 mb-4">
-                <div class="w-9 h-9 bg-red-100 rounded-lg flex items-center justify-center">
-                    <i class="fas fa-book-open text-red-600 text-sm"></i>
-                </div>
-                <div>
-                    <h3 class="font-semibold text-slate-800 text-sm">Guías e Instructivos</h3>
-                    <p class="text-xs text-slate-400">Documentación de uso de la plataforma</p>
-                </div>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                @foreach($instructivos as $doc)
-                <button type="button" onclick="openInstructivo('{{ $doc['url'] }}')"
-                        class="flex items-center gap-3 p-3 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl transition-colors text-left w-full">
-                    <div class="w-10 h-10 bg-red-600 rounded-lg flex items-center justify-center shrink-0">
-                        <i class="fas fa-file-pdf text-white"></i>
-                    </div>
-                    <div class="min-w-0">
-                        <p class="font-medium text-slate-800 text-sm truncate">{{ pathinfo($doc['name'], PATHINFO_FILENAME) }}</p>
-                        <p class="text-xs text-red-500 mt-0.5">PDF · Click para abrir</p>
-                    </div>
-                </button>
-                @endforeach
-            </div>
-        </div>
-    </div>
-    @endif
 
     @if($storages->isNotEmpty())
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
@@ -325,7 +298,7 @@ function startUserDashboardTour() {
                 content: 'Este es tu panel principal. Desde aquí accedes a tus <strong>archivos</strong>, ' +
                          '<strong>enlaces compartidos</strong>, <strong>perfil</strong>, ' +
                          'y tus <strong>storages asignados</strong>. ' +
-                         'También encuentras la documentación oficial en <strong>Guías e Instructivos</strong>.',
+                         'Arriba tienes la <strong>Guía interactiva</strong>: elige un módulo y aprende con capturas y pasos.',
                 icon: 'fa-home',
                 color: '#6366f1',
                 selector: null,
@@ -413,20 +386,16 @@ function startUserDashboardTour() {
                 }
             },
             {
-                title: 'Guías e Instructivos',
-                content: 'Documentación oficial en PDF. ' +
-                         'Haz clic en cualquier PDF para abrirlo en el navegador. ' +
-                         'Esta sección se irá actualizando conforme evolucione la plataforma.',
-                icon: 'fa-book-open',
-                color: '#dc2626',
-                selector: function () {
-                    var btn = document.querySelector('button[onclick*="openInstructivo"]');
-                    return btn || null;
-                },
-                position: 'top',
+                title: 'Tu guía personalizada',
+                content: 'Esta tarjeta muestra solo los módulos habilitados para ti. ' +
+                         'Elige un módulo en el desplegable y pulsa «Abrir guía» para ver capturas reales, ' +
+                         'explicaciones y casos de uso paso a paso.',
+                icon: 'fa-graduation-cap',
+                color: '#4654a8',
+                selector: '[data-dashboard-partial="guia-plataforma"]',
+                position: 'bottom',
                 onShow: function () {
-                    var btn = document.querySelector('button[onclick*="openInstructivo"]');
-                    if (btn) scrollTo(btn);
+                    scrollTo('[data-dashboard-partial="guia-plataforma"]');
                 }
             },
             {

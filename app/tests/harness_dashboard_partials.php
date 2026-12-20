@@ -288,6 +288,11 @@ try {
         );
     }
     h_check(
+        str_contains($adminView, '[data-dashboard-partial="guia-plataforma"]'),
+        "el tour cubre el partial 'guia-plataforma'",
+        "el tour NO cubre el partial 'guia-plataforma'"
+    );
+    h_check(
         str_contains($adminView, '].filter(Boolean)'),
         'los pasos condicionales se filtran (un módulo apagado no deja un paso muerto)',
         'faltó el filtro de pasos condicionales'

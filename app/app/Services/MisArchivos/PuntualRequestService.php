@@ -52,6 +52,7 @@ class PuntualRequestService
     public function __construct(
         private readonly PuntualResolver $resolver,
         private readonly MedioCatalogService $catalog,
+        private readonly PuntualReportService $reportes,
     ) {
     }
 
@@ -712,6 +713,9 @@ class PuntualRequestService
             'archivos_total' => (int) $solicitud->archivos_total,
             'bytes_total' => (int) $solicitud->bytes_total,
             'links_total' => (int) $solicitud->links_total,
+            // Línea de gestión copiable (ver change `puntual-copiar-linea-gestion`).
+            // Se arma con el MISMO formateador que el Control por cliente.
+            'linea_gestion' => $this->reportes->lineaGestion($solicitud),
             'link_expires_at' => $solicitud->link_expires_at?->toIso8601String(),
             'cobertura' => $solicitud->cobertura,
             'links' => $links,

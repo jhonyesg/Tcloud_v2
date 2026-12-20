@@ -667,6 +667,9 @@ class ShareController extends Controller
      * En el flujo puntual hay dos formas: el enlace de la carpeta del día
      * (`solicitud_puntual.share_id`) y el enlace de un slot concreto
      * (`solicitud_puntual_item.share_id`).
+     *
+     * El flujo de grabación a demanda (`grabacion_reserva_items.share_id`)
+     * sigue el mismo patrón: la vigencia la fija la solicitud.
      */
     private function isRequestManaged(Share $share): bool
     {
@@ -683,6 +686,14 @@ class ShareController extends Controller
                 return true;
             }
         } elseif ($share->solicitudPuntualItem()->exists()) {
+            return true;
+        }
+
+        if ($share->relationLoaded('grabacionReservaItem')) {
+            if ($share->grabacionReservaItem !== null) {
+                return true;
+            }
+        } elseif ($share->grabacionReservaItem()->exists()) {
             return true;
         }
 
@@ -711,6 +722,7 @@ class ShareController extends Controller
             ->where(function ($query) {
                 $query->whereHas('backupRequest')
                     ->orWhereHas('solicitudPuntualItem')
+                    ->orWhereHas('grabacionReservaItem')
                     ->orWhereHas('solicitudPuntual');
             })
             ->pluck('id')

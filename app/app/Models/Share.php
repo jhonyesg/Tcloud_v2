@@ -74,6 +74,19 @@ class Share extends Model
         return $this->hasOne(SolicitudPuntual::class, 'share_id');
     }
 
+    /**
+     * Ítem de grabación a demanda que originó este enlace, si lo hay.
+     *
+     * Mismo criterio que los enlaces de solicitud puntual y de backup: la
+     * vigencia del enlace (3 días) es parte del contrato del flujo, no una
+     * opción del propietario. La vía para desactivarlo es revocar la
+     * solicitud, así que el módulo de compartidos no permite editarlo.
+     */
+    public function grabacionReservaItem(): HasOne
+    {
+        return $this->hasOne(GrabacionReservaItem::class, 'share_id');
+    }
+
     public function isExpired(): bool
     {
         return $this->expires_at && $this->expires_at->isPast();

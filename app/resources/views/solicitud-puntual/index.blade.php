@@ -319,6 +319,15 @@
                             <tr>
                                 <td class="px-4 py-2 text-slate-700" x-text="s.fecha_legible"></td>
                                 <td class="px-4 py-2">
+                                    {{-- Copiar la línea de gestión de ESTA fila
+                                         (change `puntual-copiar-linea-gestion`). --}}
+                                    <button @click="copiarLineaGestion(s.linea_gestion)"
+                                            type="button"
+                                            class="mr-1.5 inline-flex items-center justify-center px-1 py-0.5 rounded text-slate-400 hover:text-brand-700 hover:bg-slate-100"
+                                            title="Copiar resumen de gestión"
+                                            aria-label="Copiar resumen de gestión de esta solicitud">
+                                        <i class="fas fa-copy text-[10px]"></i>
+                                    </button>
                                     <span class="font-medium text-slate-800" x-text="s.medio.name"></span>
                                     <span class="ml-1 px-1.5 py-0.5 rounded text-xs font-semibold"
                                           :class="s.medio.media_kind === 'tv' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'"
@@ -705,6 +714,16 @@
                                             <tr>
                                                 <td class="px-4 py-1.5 text-slate-700 whitespace-nowrap" x-text="d.fecha_legible"></td>
                                                 <td class="px-4 py-1.5 text-slate-800">
+                                                    {{-- Copiar la línea de gestión de ESTA fila.
+                                                         El texto no se muestra en la tabla
+                                                         (change `puntual-copiar-linea-gestion`). --}}
+                                                    <button @click="copiarLineaGestion(d.linea_gestion)"
+                                                            type="button"
+                                                            class="mr-1.5 inline-flex items-center justify-center px-1 py-0.5 rounded text-slate-400 hover:text-brand-700 hover:bg-slate-100"
+                                                            title="Copiar resumen de gestión"
+                                                            aria-label="Copiar resumen de gestión de esta solicitud">
+                                                        <i class="fas fa-copy text-[10px]"></i>
+                                                    </button>
                                                     <span x-text="d.medio"></span>
                                                     <span class="ml-1 px-1.5 py-0.5 rounded text-xs font-semibold"
                                                           :class="d.media_kind === 'tv' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'"
@@ -895,6 +914,16 @@ function puntualManager() {
         toast: null,
 
         init() {
+            // Prefiltro desde otro módulo (ej. Grabación a demanda avisa que
+            // el medio ya está en cobertura y enlaza con ?q=...&kind=...).
+            const params = new URLSearchParams(window.location.search);
+            const q = (params.get('q') || '').trim();
+            const kind = (params.get('kind') || '').trim();
+
+            if (q) this.search = q;
+            if (['radio', 'tv'].includes(kind)) this.kind = kind;
+            if (q || kind) this.tab = 'medios';
+
             this.loadMedios();
             this.loadHistory(1);
         },
@@ -1526,6 +1555,32 @@ function puntualManager() {
             return document.querySelector('meta[name="csrf-token"]')?.content ?? '';
         },
 
+        /**
+         * Copia la línea de gestión de UNA fila al portapapeles
+         * (change `puntual-copiar-linea-gestion`).
+         *
+         * El texto NO se pinta en la tabla: solo se copia. Una fila, un
+         * registro: en el portapapeles queda exactamente la línea de esa
+         * solicitud.
+         */
+        async copiarLineaGestion(texto) {
+            if (!texto) {
+                this.showToast('Esta solicitud no tiene línea de gestión.', 'error');
+                return;
+            }
+
+            try {
+                if (!navigator.clipboard || !navigator.clipboard.writeText) {
+                    throw new Error('el navegador no expone el portapapeles (requiere HTTPS)');
+                }
+
+                await navigator.clipboard.writeText(texto);
+                this.showToast('Línea de gestión copiada.', 'success');
+            } catch (e) {
+                this.showToast('No se pudo copiar la línea: ' + (e?.message || 'error desconocido'), 'error');
+            }
+        },
+
         showToast(msg, type = 'success') {
             this.toast = { msg, type };
             setTimeout(() => { this.toast = null; }, 5000);
@@ -1552,8 +1607,61 @@ function startPuntualTour() {
         return;
     }
 
-    TcloudTour.start({
-        steps: [
+    const esAdmin = @json(session('user_role') === 'admin');
+
+    function puntualTourData() {
+        const el = document.querySelector('[x-data="puntualManager()"]');
+        if (!el) return null;
+        if (window.Alpine && typeof window.Alpine.$data === 'function') {
+            try { return window.Alpine.$data(el); } catch (e) {}
+        }
+        return el._x_dataStack && el._x_dataStack[0] ? el._x_dataStack[0] : null;
+    }
+
+    function puntualTourTab(tab, wait = 550) {
+        return new Promise(resolve => {
+            const d = puntualTourData();
+            if (d) {
+                d.tab = tab;
+                if (tab === 'solicitudes' && typeof d.loadHistory === 'function') d.loadHistory(1);
+                if (tab === 'control' && !d.control && typeof d.loadControl === 'function') d.loadControl();
+            }
+            setTimeout(resolve, wait);
+        });
+    }
+
+    function puntualTourOpenModal(wait = 900) {
+        return new Promise(resolve => {
+            const d = puntualTourData();
+            if (d) {
+                d.tab = 'medios';
+                let recienAbierto = false;
+                if (!d.modalOpen) {
+                    const m = (d.medios || [])[0];
+                    if (m && typeof d.openRequest === 'function') {
+                        d.openRequest(m);
+                        recienAbierto = true;
+                    }
+                }
+                if (recienAbierto && d.modalOpen && d.form) {
+                    d.form.desde = '10:00';
+                    d.form.hasta = '13:00';
+                    d.form.motivo = 'Respaldo de emisión';
+                    if (typeof d.estimate === 'function') {
+                        try { d.estimate(); } catch (e) {}
+                    }
+                }
+            }
+            setTimeout(resolve, wait);
+        });
+    }
+
+    function puntualTourCloseModal() {
+        const d = puntualTourData();
+        if (d && typeof d.closeRequest === 'function') d.closeRequest();
+    }
+
+    const baseSteps = [
             {
                 title: 'Bienvenido a Solicitud Puntual',
                 content: 'Aquí <strong>pides material de TV o Radio que no tienes asignado</strong>. ' +
@@ -1729,8 +1837,56 @@ function startPuntualTour() {
                 selector: null,
                 position: 'center',
             },
-        ],
+    ];
+
+    const soloAdmin = ['[data-puntual-tour="control"]', '[data-puntual-tour="control-panel"]'];
+    const pasos = baseSteps.filter(s => esAdmin || !soloAdmin.includes(s.selector));
+
+    pasos.forEach(step => {
+        if (step.selector === '[data-puntual-tour="historial"]') {
+            step.onShow = () => { puntualTourCloseModal(); return puntualTourTab('solicitudes'); };
+        } else if (soloAdmin.includes(step.selector)) {
+            step.onShow = () => puntualTourTab('control', 900);
+        } else if (step.selector === '[data-puntual-tour="modal"]' || step.selector === '[data-puntual-tour="modal"] textarea' || step.selector === '[data-puntual-tour="dias"]' || step.selector === '[data-puntual-tour="dia-completo"]' || step.selector === '[data-puntual-tour="recomendacion"]') {
+            step.onShow = () => puntualTourOpenModal(900);
+        }
     });
+
+    const catStep = pasos.find(s => s.selector === '[data-puntual-tour="catalogo"]');
+    if (catStep) catStep.image = '/images/guides/solicitud-puntual/catalogo.png';
+
+    const modalStep = pasos.find(s => s.selector === '[data-puntual-tour="modal"]');
+    if (modalStep) modalStep.image = '/images/guides/solicitud-puntual/modal.png';
+
+    const histStep = pasos.find(s => s.selector === '[data-puntual-tour="historial"]');
+    if (histStep) {
+        histStep.image = '/images/guides/solicitud-puntual/historial.png';
+        histStep.content = 'Cada pedido queda con su fecha, horario, archivos, tamaño y estado. Usa el buscador y el filtro de estado, ' +
+            'ordena por columnas, copia el <strong>resumen de gestión</strong> con el icono de copiar y pulsa <strong>Ver</strong> para abrir el detalle ' +
+            'con lo pedido y lo entregado (enlaces y vencimiento).';
+    }
+
+    const controlStep = pasos.find(s => s.selector === '[data-puntual-tour="control-panel"]');
+    if (controlStep) {
+        controlStep.image = '/images/guides/solicitud-puntual/control.png';
+        controlStep.content = 'El control admin tiene el mismo estándar: período con <strong>presets</strong> (45 días por defecto), fechas, estado y cliente; ' +
+            'testigo de cobertura, 5 tarjetas de totales y tarjetas por cliente con el detalle de cada solicitud, enlaces entregados, ' +
+            '<strong>Ver</strong>, <strong>Revocar</strong>, <strong>Eliminar</strong> y exportación a TXT.';
+    }
+
+    if (!esAdmin) {
+        const final = pasos[pasos.length - 1];
+        if (final && final.selector === null && final.title.startsWith('Listo:')) {
+            final.content = '<ul class="text-left list-disc pl-4 space-y-1">' +
+                '<li>Los enlaces <strong>vencen a los 3 días</strong>. Si necesitas el material por más tiempo, descárgalo.</li>' +
+                '<li>Puedes revisar tus pedidos en <strong>Mis solicitudes</strong>: buscar, filtrar, copiar la línea de gestión y abrir el detalle con <strong>Ver</strong>.</li>' +
+                '<li>Si un día aparece <strong>sin material</strong>, revisa el aviso de la fecha.</li>' +
+                '<li>Si dudas entre franja y día, recuerda: <strong>más de dos horas, pide el día</strong>.</li>' +
+                '</ul><br>Puedes volver a abrir esta guía cuando quieras con el botón <strong>Guía</strong>.';
+        }
+    }
+
+    TcloudTour.start({ steps: pasos });
 }
 </script>
 @endpush

@@ -40,7 +40,7 @@ class TcloudApiService
                 'ffmpeg_args_post' => $canal->ffmpeg_args_post ?? ($esRadio ? '-acodec libmp3lame' : '-c copy'),
                 'max_fallos' => 200,
                 'detalle' => $canal->detalle,
-                'activo' => 1,
+                'activo' => (int) $canal->activo,
             ];
 
             $response = Http::timeout(10)->post("{$grabador->base_url}/canales", $payload);
@@ -165,7 +165,7 @@ class TcloudApiService
 
     public function iniciarGrabacion(Grabador $grabador, int $apiCanalId): array
     {
-        $response = Http::post("{$grabador->base_url}/grabador/iniciar", [
+        $response = Http::timeout(10)->post("{$grabador->base_url}/grabador/iniciar", [
             'canal_id' => $apiCanalId,
         ]);
 
@@ -177,6 +177,29 @@ class TcloudApiService
             'success' => false,
             'error' => $response->body(),
         ];
+    }
+
+    public function detenerGrabacion(Grabador $grabador, int $apiCanalId): array
+    {
+        try {
+            $response = Http::timeout(15)->post("{$grabador->base_url}/grabador/detener", [
+                'canal_id' => $apiCanalId,
+            ]);
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+
+        if ($response->successful()) {
+            $json = $response->json();
+
+            if (($json['success'] ?? false) === true) {
+                return ['success' => true, 'data' => $json];
+            }
+
+            return ['success' => false, 'error' => (string) ($json['message'] ?? 'No se pudo detener')];
+        }
+
+        return ['success' => false, 'error' => $response->body()];
     }
 
     public function estadoGrabacion(Grabador $grabador): array

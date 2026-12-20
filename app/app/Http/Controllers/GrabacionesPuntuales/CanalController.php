@@ -6,11 +6,14 @@ use App\Http\Controllers\Controller;
 use App\Models\Grabador;
 use App\Models\Canal;
 use App\Models\User;
+use App\Services\GrabacionDemanda\PreviewProxyService;
 use App\Services\GrabacionesPuntuales\AdopcionRemotaService;
 use App\Services\GrabacionesPuntuales\CupoCanalesService;
+use App\Services\GrabacionesPuntuales\ExtraerLinkService;
 use App\Services\GrabacionesPuntuales\TcloudApiService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 
 class CanalController extends Controller
@@ -21,14 +24,18 @@ class CanalController extends Controller
 
     private AdopcionRemotaService $adopcion;
 
+    private ExtraerLinkService $extraerLink;
+
     public function __construct(
         TcloudApiService $apiService,
         CupoCanalesService $cupo,
-        AdopcionRemotaService $adopcion
+        AdopcionRemotaService $adopcion,
+        ExtraerLinkService $extraerLink
     ) {
         $this->apiService = $apiService;
         $this->cupo = $cupo;
         $this->adopcion = $adopcion;
+        $this->extraerLink = $extraerLink;
     }
 
     private function getUser(): ?\App\Models\User
@@ -352,6 +359,107 @@ class CanalController extends Controller
             'success' => true,
             'message' => 'Canal actualizado (agrega link_origen para sincronizar con el grabador)',
             'canal' => $canal->fresh(),
+        ]);
+    }
+
+    /**
+     * Resuelve el stream a partir de la página que pega el cliente en Editar
+     * Canal. Usa la cadena centralizada de Grabación a demanda (skill →
+     * determinista → IA) y la sonda del grabador del canal.
+     *
+     * Responde NDJSON: eventos `paso`, un `resultado` final o un `error`.
+     */
+    public function extraerLink(Request $request, Canal $canal)
+    {
+        $user = $this->getUser();
+        if (!$user) {
+            return response()->json(['error' => 'No autenticado'], 401);
+        }
+
+        if (!$user->isAdmin() && (int) $canal->usuario_id !== (int) $user->id) {
+            return response()->json(['error' => 'Sin permiso'], 403);
+        }
+
+        $validated = $request->validate([
+            'url' => ['required', 'string', 'max:1000'],
+        ]);
+
+        $url = trim((string) $validated['url']);
+        $usuario = $user;
+        $canalRef = $canal;
+        $servicio = $this->extraerLink;
+
+        $quiereStream = str_contains((string) $request->header('Accept', ''), 'application/x-ndjson');
+
+        if (!$quiereStream) {
+            $resultado = $servicio->extraer($canal, $user, $url);
+
+            if (!($resultado['success'] ?? false)) {
+                $motivo = trim((string) ($resultado['motivo'] ?? ''));
+                $motivo = $motivo !== ''
+                    ? (PreviewProxyService::redactarUrls($motivo) ?? $motivo)
+                    : 'No se encontró un stream grabable en esa página. Puedes pegar el link directo del stream manualmente.';
+
+                return response()->json(['success' => false, 'error' => $motivo], 422);
+            }
+
+            return response()->json(['success' => true, 'resultado' => $resultado]);
+        }
+
+        return response()->stream(function () use ($usuario, $url, $canalRef, $servicio) {
+            @ini_set('output_buffering', 'off');
+            @ini_set('zlib.output_compression', '0');
+            @set_time_limit(0);
+
+            while (ob_get_level() > 0) {
+                @ob_end_flush();
+            }
+
+            $emitir = function (array $evento): void {
+                echo json_encode($evento, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+
+                if (ob_get_level() > 0) {
+                    @ob_flush();
+                }
+
+                flush();
+            };
+
+            try {
+                $resultado = $servicio->extraer($canalRef, $usuario, $url, function (array $paso) use ($emitir): void {
+                    if (isset($paso['texto']) && is_string($paso['texto'])) {
+                        $paso['texto'] = PreviewProxyService::redactarUrls($paso['texto']) ?? '';
+                    }
+
+                    $emitir(['type' => 'paso'] + $paso);
+                });
+
+                if (!($resultado['success'] ?? false)) {
+                    $motivo = trim((string) ($resultado['motivo'] ?? ''));
+                    $motivo = $motivo !== ''
+                        ? (PreviewProxyService::redactarUrls($motivo) ?? $motivo)
+                        : 'No se encontró un stream grabable en esa página. Puedes pegar el link directo del stream manualmente.';
+
+                    $emitir(['type' => 'error', 'error' => $motivo]);
+                    return;
+                }
+
+                $emitir(['type' => 'resultado', 'resultado' => $resultado]);
+            } catch (\Throwable $e) {
+                Log::error('grabaciones_puntuales.extraer_link.error', [
+                    'canal_id' => (int) $canalRef->id,
+                    'error' => $e->getMessage(),
+                ]);
+
+                $emitir([
+                    'type' => 'error',
+                    'error' => 'No se pudo extraer el link. Intenta de nuevo o pega el link del stream manualmente.',
+                ]);
+            }
+        }, 200, [
+            'Content-Type' => 'application/x-ndjson; charset=UTF-8',
+            'Cache-Control' => 'no-cache, no-store, must-revalidate',
+            'X-Accel-Buffering' => 'no',
         ]);
     }
 

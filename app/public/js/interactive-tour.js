@@ -14,28 +14,46 @@
         spotlight: null,
         tooltip: null,
         onComplete: null,
+        onDismiss: null,
+        keyHandler: null,
         padding: 8,
 
         start: function (config) {
             // Clean up any previous tour state
             if (this.overlay) { this.overlay.remove(); this.overlay = null; }
             if (this.tooltip) { this.tooltip.remove(); this.tooltip = null; }
+            if (this.keyHandler) { document.removeEventListener('keydown', this.keyHandler); this.keyHandler = null; }
             this.spotlight = null;
 
             this.steps = config.steps || [];
             this.current = 0;
             this.active = true;
             this.onComplete = config.onComplete || null;
+            this.onDismiss = config.onDismiss || null;
             this._build();
             this._showStep();
+
+            var self = this;
+            this.keyHandler = function (e) {
+                if (e.key === 'Escape' && Tour.active) {
+                    e.preventDefault();
+                    Tour.dismiss();
+                }
+            };
+            document.addEventListener('keydown', this.keyHandler);
         },
 
-        dismiss: function () {
+        dismiss: function (completed) {
+            var wasActive = this.active;
             this.active = false;
+            if (this.keyHandler) { document.removeEventListener('keydown', this.keyHandler); this.keyHandler = null; }
             if (this.overlay) { this.overlay.remove(); this.overlay = null; }
             if (this.tooltip) { this.tooltip.remove(); this.tooltip = null; }
             this.spotlight = null;
             document.body.style.overflow = '';
+            if (wasActive && !completed && this.onDismiss) {
+                try { this.onDismiss(); } catch (e) {}
+            }
         },
 
         next: function () {
@@ -44,7 +62,7 @@
                 this._showStep();
             } else {
                 if (this.onComplete) this.onComplete();
-                this.dismiss();
+                this.dismiss(true);
             }
         },
 
@@ -119,6 +137,7 @@
                 'background:#fff', 'border-radius:14px',
                 'box-shadow:0 12px 48px rgba(0,0,0,0.25)',
                 'padding:0', 'display:none',
+                'max-height:calc(100vh - 24px)', 'overflow-y:auto',
                 'font-family:system-ui,-apple-system,sans-serif',
                 'transition:opacity 0.2s ease,transform 0.2s ease'
             ].join(';');
@@ -219,6 +238,12 @@
             var total = this.steps.length;
             var pct = ((this.current + 1) / total) * 100;
 
+            var imageHtml = step.image
+                ? '<a href="' + step.image + '" target="_blank" rel="noopener" title="Clic para ampliar" style="display:block;margin-bottom:14px;">' +
+                    '<img src="' + step.image + '" alt="" style="width:100%;display:block;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;">' +
+                  '</a>'
+                : '';
+
             var html =
                 '<div style="padding:20px 22px 16px;">' +
                     '<div style="display:flex;align-items:flex-start;gap:12px;margin-bottom:14px;">' +
@@ -232,7 +257,8 @@
                             '<h3 style="font-size:15px;font-weight:700;color:#1e293b;margin:0;line-height:1.3;">' + step.title + '</h3>' +
                         '</div>' +
                     '</div>' +
-                    '<div style="font-size:13px;color:#475569;line-height:1.6;margin-bottom:16px;">' + step.content + '</div>' +
+                    '<div style="font-size:13px;color:#475569;line-height:1.6;margin-bottom:14px;">' + step.content + '</div>' +
+                    imageHtml +
                     '<div style="height:4px;background:#e2e8f0;border-radius:2px;margin-bottom:14px;overflow:hidden;">' +
                         '<div style="height:100%;width:' + pct + '%;background:' + (step.color || '#6366f1') + ';border-radius:2px;transition:width 0.3s ease;"></div>' +
                     '</div>' +
