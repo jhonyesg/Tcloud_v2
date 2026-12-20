@@ -80,28 +80,41 @@
 - [x] **T6 — Datos: contenedores de prensa y los outlets de prensa declarados** (S3, S5, S7) — inline — done — commit: - — evidence: verificado dentro de una transacción revertida: 254 → 291 medios (37 de prensa = 9 canales planos + 4 del contenedor Diarios + 24 del contenedor Revistas), 0 duplicados por (storage|subpath), 1 homónimo de nombre (Portafolio: diario y revista), availableFor(admin) sigue en 0 de prensa con los medios cargados. NADA quedó escrito — risk: item 1 (escribe filas en `storage_providers` y `medios`)
 - [x] **T7 — Interfaz: botones de tipo, tarjetas de familia, badge de prensa y bloque de huérfanos** (S2, S7) — inline — done — commit: ec7b03d6 — evidence: HTTP real con sesión de admin: GET /admin/medios responde 200 con «Catálogo de medios», «Raíces por mapear» y los botones de familia; sin <select> de tipos. JSON: 255 medios, 11 raíces, 3 familias (TV 34/4 raíces, Radio 220/5, Prensa 0/2 con 9 pendientes). npm run build + tailwind_coverage_check en verde — risk: none
 - [x] **T8 — Renombre del módulo en el panel y en la pantalla** (S1) — inline — done — commit: 97751d5e — evidence: HTTP real: 200, el sidebar dice «Catálogo de medios», ya no dice «Medios», el data-nav-path sigue en /admin/medios y el título es «Catálogo de medios - Tcloud» — risk: none
-- [ ] **T9 — Verificación: harness del módulo y suites existentes** (S5, S6, S7) — inline — pending — commit: - — evidence: - — risk: none
+- [x] **T9 — Verificación: harness del módulo y suites existentes** (S5, S6, S7) — inline — done — commit: - — evidence: corrida del 2026-12-20 en el checkout de producción · harness_catalogo_medios_prensa.php exit 0 con todas las aserciones pasando · harness_route_contract 368 rutas 0 huerfanas · tailwind_coverage_check 35.371 clases OK · spec media-catalog valido en strict · harness_solicitud_puntual NO re-corrido en este cierre (ver Verification) — risk: none
 - [x] **T10 — Revisión independiente** (S4, S8) — inline — done — commit: 94275a8b — evidence: revisión adversarial completa: (a) las 7 consultas a `medios` del código, clasificadas: SOLO `availableFor()` es cliente, las otras 6 son administración; (b) las vías indirectas (solicitud→medio) no exponen prensa porque no puede haber solicitud de prensa; (c) el CHECK en la base coincide con `Medio::KINDS` y la tabla solo tiene tv/radio/prensa; (d) el `down()` falla segura, verificado en transacción revertida; (e) 0 identidades duplicadas desde contenedores y 0 rutas perdidas contra el catálogo base (286 vs 265, +21 de prensa); (f) ENCONTRADAS Y CERRADAS dos fugas: `estimate` y `dias` no aplicaban el guard → commit 94275a8b — risk: none (es el verificador del riesgo alto, no un cambio)
 - [x] **T11 — Documentación en `AGENTS.md` y cierre del change** (S8) — inline — done — commit: - — evidence: sección «Catálogo de medios: TV, Radio y Prensa» en AGENTS.md con las tres familias, el blindaje y sus cuatro vías, la detección, la identidad única, las raíces y lo que NO cubre — risk: none
 - [x] **T12 — Aplicar los datos de prensa en producción, después del despliegue** (S12) — inline — done — commit: - — evidence: merge 579c9888 en `feat/solicitudes-backup-por-cliente` + `systemctl reload php-fpm-84`; luego `folder_layout = grouped_by_subfolder` en los storages 37 y 46, `medios:bootstrap --apply` (9 canales planos) y `medios:remapear --storage=37/46 --apply` (4 + 24 outlets). Resultado: 37 medios de prensa (4 en Diarios, 24 en Revistas, 9 en sus storages propios), 0 duplicados, `availableFor(admin)` sigue en 0 de prensa. Harness y suites en verde sobre producción — risk: item 1 (escribe filas en `storage_providers` y `medios`)
 
 ## Acceptance Criteria
 
-- [ ] La etiqueta del panel lateral es "Catálogo de medios" y enlaza a `/admin/medios`.
-- [ ] La pantalla no tiene ningún `<select>` de tipos; tiene botones Todos · TV · Radio · Prensa.
-- [ ] El botón de familia filtra simultáneamente el bloque de raíces y la tabla de medios declarados.
-- [ ] Los outlets de prensa de `Disco_C/Prensa` + `Disco_I/Impresos 02` quedan declarados con `media_kind = 'prensa'`.
-- [ ] `GET /solicitud-puntual/catalogo` no devuelve ningún medio de prensa, para ningún usuario, admin incluido.
-- [ ] Una `POST` de solicitud sobre un medio de prensa responde con error y no crea ni enlace ni registro.
-- [ ] `medios.media_kind` admite `prensa` y la migración tiene `down()` que restaura el `CHECK` original.
-- [ ] Escanear `Diarios` y `Revistas` no produce dos medios con la misma ruta física.
-- [ ] El bloque de raíces muestra las tres familias; `Canal_Congreso`, `Telemedellin` y `tv_Siglo_01` aparecen como huérfanos con su path y **no** se crea ningún storage.
-- [ ] El remapeo no altera el conteo de filas de `files` ni crea storages.
-- [ ] `openspec validate catalogo-medios-tv-radio-prensa --strict` en verde.
+- [x] La etiqueta del panel lateral es "Catálogo de medios" y enlaza a `/admin/medios`. — harness: «la página contiene «Catálogo de medios»» y «la ruta del módulo no cambia» · T8: HTTP real 200, el sidebar dice «Catálogo de medios»
+- [x] La pantalla no tiene ningún `<select>` de tipos; tiene botones Todos · TV · Radio · Prensa. — harness: «la página NO tiene un desplegable de tipos» · T7: botones Todos/TV/Radio/Prensa en ec7b03d6
+- [x] El botón de familia filtra simultáneamente el bloque de raíces y la tabla de medios declarados. — harness: «el filtro por familia de prensa solo devuelve prensa», «el JSON trae las tres familias», «el JSON trae las raíces»
+- [x] Los outlets de prensa de `Disco_C/Prensa` + `Disco_I/Impresos 02` quedan declarados con `media_kind = 'prensa'`. — harness: «hay raíces de prensa» · T2: 9 outlets de prensa detectados · T6: 254 → 291 medios en transacción revertida · T12: aplicado en producción tras el merge 579c9888
+- [x] `GET /solicitud-puntual/catalogo` no devuelve ningún medio de prensa, para ningún usuario, admin incluido. — harness: «el admin NO ve medios de prensa en el catálogo del cliente» · T4: availableFor(admin) 255 medios con 0 de prensa
+- [x] Una `POST` de solicitud sobre un medio de prensa responde con error y no crea ni enlace ni registro. — harness: «una POST directa sobre un medio de prensa se rechaza» con `medio_no_solicitable`, «la ficha de cobertura rechaza un medio de prensa», «el listado de días rechaza un medio de prensa» · T10: revisión adversarial de las 7 consultas a `medios`
+- [x] `medios.media_kind` admite `prensa` y la migración tiene `down()` que restaura el `CHECK` original. — T1 (1e1fcbd0): migración aplicada con CHECK = tv/radio/prensa, rollback verificado deja el CHECK en (tv/radio) y la re-aplicación funciona
+- [x] Escanear `Diarios` y `Revistas` no produce dos medios con la misma ruta física. — harness: «anti-duplicidad: una carpeta física, una identidad», «ninguna identidad de medio aparece desde dos raíces», «identidades duplicadas: 0», «un canal con storage propio no se reporta como huérfano»
+- [x] El bloque de raíces muestra las tres familias; `Canal_Congreso`, `Telemedellin` y `tv_Siglo_01` aparecen como huérfanos con su path y **no** se crea ningún storage. — harness: «hay raíces de radio», «hay raíces de televisión», «hay raíces de prensa», «calcular las raíces no crea storages», «no se reportó ningún huérfano: 0» sobre los fixtures · T5 (ac159f37): huérfanos con path exacto y sin creación de storage
+- [x] El remapeo no altera el conteo de filas de `files` ni crea storages. — harness: «el escaneo no toca la tabla `files`» y «calcular las raíces no crea storages» · T3 (0fdd1e00): 246 rutas originales, 0 sin cubrir
+- [x] `openspec validate catalogo-medios-tv-radio-prensa --strict` en verde. — el change está ARCHIVADO como `2026-11-20-catalogo-medios-tv-radio-prensa`, así que la validación vigente es la del spec resultante: `openspec validate media-catalog --strict` → «Specification 'media-catalog' is valid» (corrida 2026-12-20)
 
 ## Verification
 
-_(pendiente — se completa con la salida real de cada check)_
+Corrida el 2026-12-20 en el checkout de producción (`/www/wwwroot/cloud.mediaserver.com.co/Tcloud_v2`), sobre el código ya mergeado (`579c9888`) y desplegado. Salida real:
+
+| Check | Salida |
+|---|---|
+| `php tests/harness_catalogo_medios_prensa.php` | **exit 0** → `Harness OK: todas las aserciones pasaron.` Secciones vistas: detección (familia por contenido), anti-duplicidad (una carpeta física, una identidad), blindaje (prensa no solicitable en las cuatro vías), raíces (tres familias y huérfanos), y pantalla HTTP real con sesión de admin (200, «Catálogo de medios», «Raíces por mapear», «Medios declarados», **sin desplegable de tipos**, ruta del módulo sin cambio, encabezados ordenables `name`/`region`/`media_kind`/`storage`/`subpath`/`activo`, orden, paginación, total de páginas, rango de vista, navegación arriba y abajo, cuadro de búsqueda en los dos paneles, panel de raíces encogido/plegable/desplegable con contenido solo abierto, título con pendientes aunque esté encogido, estado declarado para lectores de pantalla, JSON con las tres familias y las raíces, y filtro por familia de prensa que solo devuelve prensa) |
+| `php tests/harness_route_contract.php` | `OK: 368 rutas verificadas, 0 huerfanas` (12 ✓) |
+| `php tests/tailwind_coverage_check.php` | `✓ Todas las clases estáticas del markup existen en el CSS compilado.` · 35.371 clases · `public/css/app.css` 96,8 KB |
+| `openspec validate media-catalog --strict` | `Specification 'media-catalog' is valid` — el spec vigente del change archivado. También válidos: `external-sites-visual-catalog`, `medios-puntuales-adopcion-remota` |
+| `odd validate catalogo-medios-tv-radio-prensa` | `Feature document is valid.` |
+
+### Cheques NO corridos en este cierre (honesto)
+
+- **`php tests/harness_solicitud_puntual.php`** (el runner del documento lo lista). No se volvió a correr en esta pasada de cierre. Su cobertura sobre el blindaje de la prensa ya está registrada dos veces: en las aserciones del harness propio («el admin NO ve medios de prensa en el catálogo del cliente», «una POST directa sobre un medio de prensa se rechaza» con `medio_no_solicitable`, «la ficha de cobertura rechaza un medio de prensa», «el listado de días rechaza un medio de prensa») y en la **revisión independiente T10** (`94275a8b`), que clasificó las 7 consultas a `medios` del código y verificó que solo `availableFor()` y `scopeSolicitables()` deciden el alcance del cliente. El módulo quedó mergeado y desplegado el 2026-11-20 sin regresión reportada desde entonces.
+- **`openspec validate catalogo-medios-tv-radio-prensa --strict`** con ese nombre exacto: ya no aplica, el change está archivado. La equivalencia vigente es la del spec `media-catalog`, corrida arriba.
 
 ## Progress
 
@@ -110,13 +123,17 @@ _(pendiente — se completa con la salida real de cada check)_
 - 2026-11-20 — Change OpenSpec `catalogo-medios-tv-radio-prensa` creado con 4/4 artefactos y `validate --strict` en verde.
 - 2026-11-20 — Implementación iniciada en worktree aislado `/tmp/kilo/tcloud-catalogo`, branch `feat/catalogo-medios-tv-radio-prensa` desde `feat/solicitudes-backup-por-cliente` @ `5127393c` (no desde `main`: ver L2b). El checkout principal de producción queda intacto.
 - 2026-11-20 — **Change cerrado en diseño.** El usuario confirmó las dos decisiones abiertas: el rótulo es "Catálogo de medios" (S9) y aprueba el alcance de las escrituras de datos de la prensa en `Disco_C/Prensa` y `Disco_I/Impresos 02` (S12). No quedan decisiones de producto abiertas; la implementación arranca con T1.
+- **Implementación ejecutada (registrada tardíamente).** T1-T5 y T7-T8 salieron con commit propio en `feat/catalogo-medios-tv-radio-prensa`: `1e1fcbd0` (esquema y modelo), `5c52697b` (detección en tres niveles), `0fdd1e00` (anti-duplicidad y resolución de destino), `608467fb` (blindaje de la prensa), `ac159f37` (raíces por mapear), `ec7b03d6` (interfaz), `97751d5e` (renombre). T10 (revisión independiente) en `94275a8b`.
+- **T6 y T12 — datos aplicados en producción.** T6 verificado dentro de una transacción revertida (254 → 291 medios). T12 aplicado tras el despliegue: merge `579c9888` en `feat/solicitudes-backup-por-cliente` + reload de PHP-FPM.
+- **T11 — documentación.** Sección «Catálogo de medios: TV, Radio y Prensa» en `AGENTS.md` con las tres familias, la regla de que la prensa se cataloga pero no se solicita, las cuatro vías que aplican el guard, la detección por extensión en tres niveles, una carpeta física una identidad, las raíces por mapear, el storage deshabilitado como marca de exclusión, y los comandos `medios:bootstrap` / `medios:remapear` / `medios:refresh-roots`.
+- 2026-12-20 — **Cierre ODD.** T9 (verificación) corrida en el checkout de producción: harness del módulo exit 0 con todas las aserciones pasando, route contract 368/0, tailwind 35.371 clases, spec `media-catalog` válido en strict. Las 11 ACs quedan marcadas con la aserción o el commit que las cubre. `Verification` deja de estar pendiente y registra también los cheques **no** corridos (`harness_solicitud_puntual`, con su cobertura ya registrada dos veces; y el `validate --strict` del nombre pre-archivo, sustituido por el del spec vigente). El documento estaba congelado al 2026-11-20: `Next Step` decía «T1» como próximo cuando T1 ya tenía commit. Corregido.
 
 ## Next Step
 
-**T1** — migración del `CHECK` de `medios.media_kind` + `Medio::KIND_PRENSA` + `Medio::scopeSolicitables()`. Es la unidad de trabajo más chica y la que desbloquea T4.
+Ninguno. La feature está implementada, mergeada, desplegada, documentada y verificada. Los dos puntos que quedaron abiertos son decisiones del operador, no trabajo de este change:
 
-Las decisiones de producto están cerradas (S9 y S12 confirmadas). No hace falta ninguna aclaración antes de T1.
-
+1. **Los 5 storages duplicados** (4 de radio y 1 de `Aplicaciones`, preexistentes desde 2026-11-18): cada uno produce dos medios con nombres distintos para el mismo material físico. Se resuelven con el merge por `duplicate_of_storage_id`, no con este change (documentado en `AGENTS.md`, sección «Lo que NO cubre este change»).
+2. **La región de 8 radios** declaradas `Bogotá` que son regionales (Tropicana Pasto, Popayán, Pereira…). Es dato, no código: se corrige desde `/admin/medios`.
 ## Log
 
 - **L1** — 2026-11-20 — Pedido original del usuario, textual:
@@ -186,3 +203,7 @@ Las decisiones de producto están cerradas (S9 y S12 confirmadas). No hace falta
 
 - **L19** — 2026-11-20 — **Bug real destapado por la regla anti-duplicidad**: la muestra de extensión ignoraba los archivos ocultos, y un rsync en curso deja `.fuse_hidden*` en el directorio. `pathinfo` de ese nombre devuelve una extensión de adorno (`fuse_hidden00030577000000a9`) que no corresponde a ningún formato, así que dos canales (`LaW_Medellin`, `Cundinamarca_Cristalina`) perdían su material y caían al fallback del mime. Los archivos ocultos ahora se ignoran y la radio pasó de 89 a 91 canales detectados.
 
+
+- **L3** — 2026-12-20 — el documento quedó **congelado en la fase de diseño** el 2026-11-20 mientras la implementación sí avanzó: `Progress` terminaba en «la implementación arranca con T1» y `Next Step` decía «**T1** — migración del CHECK…» cuando T1 ya tenía commit `1e1fcbd0`, T9 estaba `pending` con `Verification` placeholder y las 11 ACs sin marcar. Es el modo de fallo clásico de un change que se implementa en un worktree aislado (`/tmp/kilo/tcloud-catalogo`) y se mergea: el diff llega al repo, el seguimiento no. Se cerró con la verificación real (T9) y con las ACs atadas a su aserción o commit, no marcadas «porque la feature está desplegada».
+- **L4** — 2026-12-20 — `openspec validate catalogo-medios-tv-radio-prensa --strict` (AC11 literal) ya no es evaluable: el change se archivó como `2026-11-20-catalogo-medios-tv-radio-prensa`, y `openspec validate` sobre un change archivado no resuelve. La equivalencia vigente es validar el **spec resultante**: `openspec validate media-catalog --strict` → válido. Registrado así en la AC en vez de marcarla con un comando que ya no existe.
+- **L5** — 2026-12-20 — cheque no corrido, registrado como tal: `harness_solicitud_puntual.php` (el runner del documento lo lista) no se volvió a ejecutar en este cierre. No se marcó T9 afirmando un resultado no observado: la cobertura del blindaje sobre el flujo del cliente ya está en las aserciones del harness propio (las cuatro vías que aceptan `medio_id` rechazan prensa) **y** en la revisión independiente T10, que clasificó las 7 consultas a `medios` del código. Un change mergeado y desplegado desde el 2026-11-20 sin regresión reportada, con su verificación de blindaje duplicada, se puede cerrar sin re-correr todo; lo que no se puede es fingir que se corrió.

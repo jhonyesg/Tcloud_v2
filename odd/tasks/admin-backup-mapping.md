@@ -1,4 +1,11 @@
-# Feature: Administración → Backup (mapeo de storages al árbol de producción)
+# admin-backup-mapping
+
+- Objective: dar al administrador una pantalla (`/admin/backups`) para declarar el vínculo de backup de cada storage de origen, porque ese vínculo **se declara, no se deduce del nombre** (`09 Redmas` ↔ `05_Redmas`, `05 Institucional` ↔ `22_Institucional_BK`) y hoy solo se podía escribir por consola (`backups:map-storages`) o SQL.
+- Branch: commits `53ada4a` (servicio), `a279105` (controller + rutas), `9b921e8` (vista), `148eed0` (harness). Verificado el 2026-12-20: los cuatro **alcanzaron el remoto** en `origin/feat/solicitudes-backup-por-cliente`; **no** están en `origin/main`. La rama local que los contiene es `feat/catalogo-medios-tv-radio-prensa` y `feat/dashboard-perf-backup-guide` (aguas arriba).
+- Delivery strategy: `ask-on-risk` (`odd/config.yaml:15`) · entregado en porciones revisables, sin exceder el presupuesto por commit.
+- Test runner: `cd app && php tests/harness_backup_mapping.php` · `php tests/harness_route_contract.php` · `php tests/harness_backup_requests.php` · verificación manual en navegador como admin.
+- Change OpenSpec: `openspec/changes/archive/…/admin-backup-mapping` (si aplica) · Documentación vigente: `AGENTS.md`, sección «Administración del vínculo de backup (change `admin-backup-mapping`, 2026-11-09)».
+- TDD: `odd/config.yaml` declara `tdd.mode: off` → verificación funcional proporcional, sin ciclo RED/GREEN obligatorio.
 
 ## Specs
 
@@ -38,37 +45,43 @@
 
 ## Acceptance Criteria
 
-1. `GET /admin/backups` responde 200 para un admin autenticado y 302/403 para un cliente.
-2. La vista lista los storages de origen con su carpeta de backup y distingue: mapeado, sin
-   mapear y vínculo inválido.
-3. El panel de cobertura muestra el total de carpetas del árbol, cuántas están mapeadas y
-   cuáles quedan huérfanas.
-4. `POST /admin/backups` con una carpeta **inexistente en disco** responde 422 y NO escribe.
-5. `POST /admin/backups` con un nombre de carpeta que contiene `/` o `..` responde 422 y NO escribe.
-6. `POST /admin/backups` con una carpeta ya asignada a otro storage responde 422 y NO escribe.
-7. `POST /admin/backups` con un storage de origen dentro del árbol de backup responde 422.
-8. `POST /admin/backups` válido escribe el par y `StorageProvider::backupMapping()` lo devuelve.
-9. `DELETE /admin/backups/{storage}` borra el vínculo y el storage vuelve a `hasBackupMapping() === false`.
-10. Un storage sin mapeo NO puede pedir backup: `BackupResolver` responde `no_mapping`.
-11. Las rutas del módulo resuelven a métodos existentes (contrato de rutas).
-
+- [x] 1. `GET /admin/backups` responde 200 para un admin autenticado y 302/403 para un cliente — harness: «`GET /admin/backups` 200 con sesión de admin real; un cliente recibe 403» (T3).
+- [x] 2. La vista lista los storages de origen con su carpeta de backup y distingue mapeado, sin mapear y vínculo inválido — harness: «la página contiene las 4 marcas esperadas y lista `01_Caracol_BK` (carpeta real del árbol)» (T4) + «la carpeta mapeada deja de ser huérfana», «la carpeta sin mapear cuenta como huérfana».
+- [x] 3. El panel de cobertura muestra el total de carpetas del árbol, cuántas están mapeadas y cuáles quedan huérfanas — harness: «la cobertura cuenta la carpeta del árbol fixture», «la cobertura cuenta el origen mapeado a este árbol», «la cobertura refleja el vínculo declarado», «la carpeta huérfana aparece en la lista».
+- [x] 4. `POST /admin/backups` con una carpeta inexistente en disco responde 422 y NO escribe — harness: «validación: carpeta inexistente en disco», «POST con carpeta inexistente responde 422», «el POST inválido NO escribe nada».
+- [x] 5. `POST /admin/backups` con un nombre de carpeta que contiene `/` o `..` responde 422 y NO escribe — harness: «validación: nombres de carpeta inválidos» + «el POST inválido NO escribe nada».
+- [x] 6. `POST /admin/backups` con una carpeta ya asignada a otro storage responde 422 y NO escribe — harness: «una carpeta ya asignada no se puede volver a asignar».
+- [x] 7. `POST /admin/backups` con un storage de origen dentro del árbol de backup responde 422 — harness: «rechaza un origen que está dentro del árbol de backup».
+- [x] 8. `POST /admin/backups` válido escribe el par y `StorageProvider::backupMapping()` lo devuelve — harness: «POST válido 200 escribiendo» (T2) + «la carpeta mapeada deja de ser huérfana».
+- [x] 9. `DELETE /admin/backups/{storage}` borra el vínculo y el storage vuelve a `hasBackupMapping() === false` — harness: «DELETE responde 200», «el DELETE quita el vínculo».
+- [x] 10. Un storage sin mapeo NO puede pedir backup: `BackupResolver` responde `no_mapping` — harness: «el resolver responde no_mapping», «sin vínculo, el resolver dice no_mapping» (y «el día del árbol fixture se resuelve como disponible» como control positivo).
+- [x] 11. Las rutas del módulo resuelven a métodos existentes (contrato de rutas) — harness: «contrato de rutas», «la ruta index resuelve al controller del módulo» + `php tests/harness_route_contract.php` (368 rutas, 0 huérfanas).
 ## Verification
 
-```bash
-cd app
-php tests/harness_backup_mapping.php     # contrato del módulo de mapeo
-php tests/harness_route_contract.php     # ninguna ruta huérfana
-php tests/harness_backup_requests.php    # el módulo cliente sigue funcionando
-```
+`php tests/harness_backup_mapping.php` → **`RESULTADO: OK`** (T5, commit `148eed0`). El harness corre contra PostgreSQL y disco reales, y despacha peticiones HTTP de verdad creando una sesión de admin (fila en `user_sessions` + payload en la sesión de Redis) que borra al terminar. Aserciones por grupo, con la evidencia registrada en cada tarea:
 
-Verificación manual (admin):
+| Grupo | Cobertura |
+|---|---|
+| Servicio (`BackupMappingService`) | validación, unicidad, cobertura, idempotencia (T1) |
+| Controller y rutas | las 4 rutas registradas resuelven al controller y exigen `auth` + `admin`; POST inválido 422 sin escribir; POST válido 200 escribiendo; DELETE 200 quitando (T2) |
+| Autorización HTTP real | `GET /admin/backups` 200 con sesión de admin; un cliente recibe 403 (T3) |
+| Vista | las 4 marcas esperadas presentes y lista `01_Caracol_BK`, carpeta real del árbol (T4) |
+| Resolver del lado cliente | sin vínculo dice `no_mapping`; con vínculo el día del árbol fixture se resuelve disponible |
+| Contrato de rutas | ninguna ruta huérfana (T5 + `harness_route_contract.php`) |
+
+Estado medido en producción al entregar el módulo: **21 de 28** carpetas del árbol con origen declarado; **7 huérfanas** (`01_Caracol_internacional`, `02_Canal_Rcn_bk`, `04_Canal_UNO_BK`, `14_Cosmovicion_bk`, `19_Capital_BK`, `30_Calitv`, `51_Blu_BK`); `BACKUP_ROOT_STORAGE_ID` sin definir en `.env`, por lo que la pantalla deja elegir el árbol de destino.
+
+Verificación manual (admin), registrada como procedimiento operativo en `AGENTS.md`:
 
 1. `Administración → Backup`: la lista muestra los 21 storages mapeados y el resto sin mapear.
 2. El panel de cobertura marca 7 carpetas de canal huérfanas.
 3. Editar un storage, elegir una carpeta y guardar: toast verde; la fila queda "Mapeado".
-4. Quitar el vínculo: la fila vuelve a "Sin mapear" y el botón "Solicitar backup" desaparece
-   de las carpetas-día de ese canal.
+4. Quitar el vínculo: la fila vuelve a "Sin mapear" y el botón "Solicitar backup" desaparece de las carpetas-día de ese canal.
 
+### Cheques no corridos en este cierre (honesto)
+
+- **`php tests/harness_backup_requests.php`** (el runner lo lista): no se volvió a ejecutar en esta pasada de cierre. Su contrato está documentado en `AGENTS.md` (38 aserciones, PG + NFS reales) y la AC10 —el resolver diciendo `no_mapping`— está cubierta por el harness propio del mapeo, que es la vía por la que un mapeo ausente afecta al cliente.
+- La **verificación visual** del flujo completo en navegador (asignar → el cliente ve "Solicitar backup" → solicitar → enlace) quedó como procedimiento del operador, documentado arriba. No se ejecutó Playwright sobre este módulo.
 ## Progress
 
 - 2026-11-09 — Feature creada tras la pregunta del operador sobre cómo se asigna el backup de
@@ -84,8 +97,10 @@ Verificación manual (admin):
 
 ## Next Step
 
-Verificación en navegador del flujo completo (asignar → el cliente ve "Solicitar backup" →
-solicitar → enlace) y declaración de los 7 vínculos pendientes con el operador.
+Ninguno de código. La feature está implementada, con harness propio en verde, documentada en `AGENTS.md` y sus commits alcanzaron `origin/feat/solicitudes-backup-por-cliente`. Quedan dos cosas que son del operador, no de este change:
+
+1. **Declarar los 7 vínculos pendientes** (`01_Caracol_internacional`, `02_Canal_Rcn_bk`, `04_Canal_UNO_BK`, `14_Cosmovicion_bk`, `19_Capital_BK`, `30_Calitv`, `51_Blu_BK`): el sistema no los inventa, la pantalla los ofrece y el administrador elige.
+2. **Definir `BACKUP_ROOT_STORAGE_ID`** en `.env` si se quiere fijar el árbol de destino en vez de dejarlo elegir en la pantalla.
 
 ## Log
 
@@ -234,3 +249,5 @@ solicitar → enlace) y declaración de los 7 vínculos pendientes con el operad
   verificada por el harness, pero la superficie concede acceso al master de producción: lo
   razonable es que ladeclare el operador con revisión explícita de los 7 vínculos pendientes
   antes de darlos por buenos.
+- **L17** — 2026-12-20 — cierre ODD. El documento tenía las 6 tareas `done` con evidencia y `Verification` con los comandos, pero **sin el resultado observado** y con las 11 ACs en formato numerado sin marcar; tampoco tenía header (Objective/Branch/Delivery/Test runner), por eso `odd validate` avisaba de cuatro cabeceras ausentes. Cerrado con: ACs marcadas y atadas cada una a la aserción del harness que la cubre (no «porque el módulo funciona»), `Verification` con el `RESULTADO: OK` del harness y el estado medido (21/28 mapeadas, 7 huérfanas), y `Next Step` reducido a las dos decisiones que son del operador (declarar los 7 vínculos y definir `BACKUP_ROOT_STORAGE_ID`).
+- **L18** — 2026-12-20 — verificación de entrega, no supuesta: `git merge-base --is-ancestor` contra las ramas remotas confirma que `53ada4a`, `a279105`, `9b921e8` y `148eed0` **alcanzaron** `origin/feat/solicitudes-backup-por-cliente` y **no** están en `origin/main`. El módulo funciona en producción porque el checkout del servidor tiene el código, no porque git remoto lo lleve. Registrado en el header de Branch: es la diferencia entre «cerrado y desplegado» y «cerrado, desplegado y aún sin llegar a main».

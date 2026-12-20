@@ -2756,6 +2756,27 @@ que el badge cambie al instante, sin recargar.
 - Borrar el último enlace vuelve el botón a gris.
 - No se toca el TTL ni la estructura de la cache.
 
+## Guías interactivas actualizadas (2026-12-19)
+
+- **Grabación a demanda**: faltaba cargar `/js/interactive-tour.js` en la vista (el botón «Guía»
+  no hacía nada). Ahora está incluido y la guía es role-aware (`@json($esAdmin)`): cliente ve 7
+  pasos (enlace+historial derecho, ventana con calendario/futuras/duración 1-2-3h, confirmar,
+  Mis grabaciones en tabla estándar, Listo); admin ve además Control por cliente, Configuración,
+  Gateway de IA (valores guardados/timestamp), Patrones aprendidos y Nodos del pool. Cada paso
+  con `onShow` cambia la pestaña/paso (`Alpine.$data`) y espera antes de posicionar el spotlight.
+- **Solicitud Puntual**: la guía ahora abre el modal de solicitud para los pasos del formulario,
+  cierra el modal y cambia a «Mis solicitudes» para el paso de historial, y oculta a los clientes
+  los pasos de «Control por cliente» (admin 16 pasos, cliente 14). Selecciones por
+  `[data-puntual-tour=...]` y `onShow` async soportado por `interactive-tour.js`.
+- **Screenshots y estado demo (2026-12-19)**: `interactive-tour.js` soporta `step.image`
+  (miniatura clicable que abre la imagen completa), `onDismiss` y cierre con `Esc`. Las guías
+  muestran capturas recortadas en `public/images/guides/{grabacion,solicitud-puntual}/*.png`.
+  En Grabación, los pasos de ventana/confirmar inyectan un `analisis`/`disponibilidad` demo
+  (con backup y restauración al cerrar o finalizar) para que los campos estén visibles;
+  «Mis grabaciones» usa historial demo si está vacío. En Puntual, el modal abre con un rango
+  de 3 h para que se vean cobertura y recomendación. Las capturas usan datos demo (no exponen
+  clientes reales).
+
 ## Solicitud Puntual de TV y Radio (change `solicitud-puntual-tv-radio`, 2026-11-18)
 
 Módulo de cliente en `/solicitud-puntual` (sidebar: bajo "Compartidos"). El
@@ -3207,6 +3228,879 @@ php tests/tailwind_coverage_check.php
   con este change.
 - **La región de los medios de radio**: hay 8 radios con `region = 'Bogotá'`
   que en realidad son regionales (Tropicana Pasto, Popayan, Pereira…).
+## Módulo de Soporte y Tiempos de Respuesta (`soporte-tiempos-respuesta`, 2026-11-26)
+
+Módulo `/soporte` (cliente) + `/admin/soporte` (asignaciones). Mide **cuánto se tarda
+en entregar el material** de una novedad reportada por WhatsApp, con evidencia
+auditable de Tcloud.
+
+### La costura: espejo, no proxy
+
+```
+Sistema_ticket_Tcloud (192.168.0.118:8080, FastAPI + SQLite)
+        │  GET /api/v1/*  con X-API-Key   (SOLO LECTURA)
+        ▼
+soporte:sync  ──►  tablas tk_* en PostgreSQL  ──►  /soporte (todas las pantallas)
+```
+
+**Regla**: ningún request del módulo habla con el microservicio. La única excepción
+es `GET /soporte/sync-status`, que sólo un admin puede pedir.
+
+### Comandos
+
+```bash
+cd app
+php artisan soporte:sync                    # incremental por huella (~1,2 s sin cambios)
+php artisan soporte:sync --full             # ignora la huella (~8,5 s medidos)
+php artisan soporte:sync --dry-run          # informa sin escribir
+php artisan soporte:recompute-clocks        # recalcula los 3 relojes
+php artisan soporte:recompute-clocks --client=punto-cardinal --from=2026-11-01
+```
+
+Scheduler: `soporte:sync` cada 15 min (`routes/console.php`), `withoutOverlapping(14)`.
+
+### Botón «Actualizar datos» del tablero (recálculo manual, solo admin)
+
+El cron hace `soporte:sync` cada 15 min pero **NO** recalcula relojes
+(`soporte:recompute-clocks` es manual). El tablero del admin tiene un botón
+**«Actualizar datos»** (junto al rango de fechas, `x-show="isAdmin"`) que
+encadena ambas cosas en el servidor, en background:
+
+```
+POST /soporte/recompute            → 202 {runId}   (admin + throttle:10,1)
+GET  /soporte/recompute/{runId}    → polling cada 2 s → done | error | running
+```
+
+- El comando lanzado es `soporte:sync [--full] ; soporte:recompute-clocks`,
+  con `;` y no `&&`: el recálculo trabaja sobre el espejo LOCAL, así que con
+  el origen caído sigue siendo válido. El marcador `ok` se escribe sólo si
+  `recompute-clocks` salió 0 (señal de `done`); con `end` del wrapper y sin
+  `ok` el run cierra en `error`. Ambos marcadores llevan el runId
+  (`[soporte-recompute:<runId>] …`), así que corridas concurrentes no se
+  confunden.
+- El polling cierra el run leyendo esos dos logs
+  (`storage/logs/soporte-recompute.log` y `/tmp/kilo_artisan_bg.log`), sin
+  proceso que monitorear. Un runId desconocido responde 404.
+- Al terminar `done`, la UI recarga el tablero (y reportes/bandeja/sync si
+  ya estaban abiertos): la mediana de entrega se lee de `tk_ticket_clock` en
+  el request (sin cache), y los agregados de reportes se invalidan con
+  `last_ok_at` del espejo.
+- Doble guarda: middleware `admin` + `isAdmin()` dentro del controller
+  (patrón de `/soporte/control`).
+
+**Por qué el operador lo pide**: la mediana de entrega puede quedar
+inflada si los relojes se calcularon antes de que existieran tokens/mapeos
+nuevos; este botón permite forzar el recálculo sin entrar a la terminal.
+La evidencia sigue mandando: un ticket sin enlace citado queda con
+`delivery_at = null` («sin evidencia»), nunca entra en la mediana.
+
+### Pulso del período: el veredicto en una tarjeta
+
+`App\Services\Soporte\MonthPulseService::compute($from, $to, $codes)` — la
+primera tarjeta del tablero (`dashboard.pulse`): semáforo (good/warn/bad/none)
++ 6 señales con su variación vs. la ventana anterior inmediata de MISMA
+longitud en días + lectura en una frase. Responde «¿cómo estuvo?» sin leer
+la minucia.
+
+- Siempre **sin avisos de prensa**; la efectividad usa la misma base que los
+  reportes (`total − informativo`); los estados **particionan** el total.
+- La ventana anterior sólo es comparable si cabe **entera en la cobertura
+  registrada** (`prev_available=false` + deltas `null` si no; nunca inventa
+  una comparación contra datos que no existen).
+- Toda mediana declara su cobertura junto al número; `null` = sin medición.
+- Cache con clave por `last_ok_at` (TTL 300 s): un sync o el botón
+  «Actualizar datos» la invalidan.
+- Umbrales del semáforo: **rojo** si efectividad < 70 %, o sin solución >
+  15 %, o en revisión > 10 %; **verde** si efectividad ≥ 90 % y sin
+  «en revisión» y sin solución ≤ 5 %; resto **ámbar**.
+
+Verificación: sección 9 de `tests/harness_soporte_module.php` (12
+aserciones: shape, partición de estados, coherencia con los totales,
+período vacío, segmento de cliente y el guarda de cobertura).
+
+### Los tres relojes, y por qué sólo uno sirve
+
+| Reloj | Fuente | Confianza | Uso |
+|---|---|---|---|
+| Acuse | 2.º mensaje del hilo | **baja** | Se muestra rotulado "estimado". Nunca es el indicador. |
+| **Entrega** | `shares.created_at` del enlace citado en el chat | **alta** | **Indicador principal** del módulo. |
+| Cierre | `tk_changes` → estado terminal | media | Mide **curación**, no atención. `closed_is_batch` lo señala. |
+
+**Por qué no se usa `tickets.first_response_seconds` del origen**: verificado sobre
+sus datos — 925 tickets lo tienen con CERO mensajes salientes; 439 de 1.854
+"outbound" son eco del inbound (mismo texto, mismo minuto); `messages.sender` es
+nulo en las 14.242 filas. Se muestra, pero rotulado como valor del sistema de
+origen.
+
+**Cobertura medida**: 99 de 1.686 tickets tienen entrega verificable (5,9 %). No es
+un bug: los enlaces se crean fuera de Tcloud y sólo 145 de 384 tokens citados
+existen en `shares`. La cifra agregada **siempre** declara su cobertura.
+
+### Habilitación = mapeo (`tk_client_user`)
+
+No hay flag de módulo en `users`. La existencia de una fila con `enabled=true` **es**
+el acceso.
+
+```
+user_id  → users.id      identidad (rename-safe)
+remote_code → 'punto-cardinal'   string estable, NO el id numérico del SQLite
+enabled  → true/false
+note     → obligatoria al crear
+```
+
+**El nombre visible es `users.username`**, no `tk_clients.name`. Renombrar un usuario
+no rompe su acceso ni sus tickets.
+
+**Bypass de admin: deliberado.** `EnsureMisAvisosEnabled` NO lo tiene, y por eso
+`santiago` (admin con `enabled=0`) hoy queda fuera de Mis Avisos. `EnsureSoporteEnabled`
+sí lo tiene: un admin necesita `/admin/soporte` para configurar el módulo de los demás.
+
+### Muro de tenant vs lente de canal
+
+| | Qué es | Puede vaciar el listado |
+|---|---|---|
+| **Muro** (`TenantScopeService`) | `user_id → remote_code → chats → tickets` | **No** (es el alcance, siempre aplica) |
+| **Lente** (`ChannelLensService`) | `medio → storage → user_storages` | **No**: un medio sin vínculo sigue visible |
+
+Un `?client=` ajeno responde **403**, nunca una lista vacía (una lista vacía oculta
+el intento y hace imposible diagnosticar un mapeo mal declarado).
+
+### Trampas conocidas
+
+- **`/admin/chats` NO devuelve `client_id`** (8 de 8 en `None`). El mapeo chat→cliente
+  sale de **`/catalog.consultas`**. Usar `/admin/chats` deja todos los tickets sin dueño.
+- **`tk_chats.press_dominant` está mal medido**: "Punto solicitudes" lo tiene en `true`
+  pero sólo 3 de sus 526 tickets son avisos de prensa. Excluir el chat completo borraba
+  523 tickets legítimos. Se excluye **`tk_tickets.is_press_notice`** (por ticket).
+- **`clients.code` NO es editable** por su API (`admin.py:93` sólo permite name/description/color).
+  El nombre se iguala con la etiqueta (`users.username`), no renombrando el remoto.
+- **`tk_changes` no expone id**: se compone una clave sintética de 15 hex del hash
+  `(ticket_id, field, created_at, new_value)`. 16 hex desborda a float y PostgreSQL
+  rechaza la representación científica.
+- **Los 127 tickets semilla** (`chat_id IS NULL`, mar–ago) son sólo de admin.
+- **Índice `users_username_lower_unique`**: `users.username` es la etiqueta canónica del
+  cliente; el índice case-sensitive permitía `'Punto'` y `'punto'` y el login
+  (`LOWER(username) = ?` sin `ORDER BY`) elegía uno al azar.
+
+### Cortes de período y "testigo" de cobertura
+
+El tablero y los reportes comparten **cinco cortes** (`config/soporte.period_presets`):
+`1m`, `3m`, `6m`, `12m`, `all`. Son **meses calendario**, no días móviles:
+"últimos 3 meses" empieza el día 1 del mes de hace 3.
+
+**Prioridad**: `from`/`to` explícitos > `preset` > preset por defecto (`3m`).
+
+**El rango se ajusta a la cobertura real del alcance.** Si el cliente sólo tiene
+6 meses de datos y se pide `12m`, el servidor devuelve esos 6 meses y marca
+`period.clamped = true`; la interfaz muestra *"se ajustó al inicio del registro"*.
+Un botón que pide más historia de la que existe se marca con un punto, pero **no
+se deshabilita**: informar es mejor que bloquear.
+
+**El testigo** (`coverageFor()`) dice desde cuándo hay registro para ESE alcance,
+no para el rango pedido:
+
+```
+Registro disponible: 26/06/2026 → 26/11/2026 · 6 meses de registro · Mostrando: Últimos 3 meses
+```
+
+Sin ese dato, un botón de "último año" sobre un cliente de 2 meses parece roto
+en vez de vacío.
+
+`coverageFor()` acepta `?array $codes` y `['*']` es admin. La cobertura por
+cliente (`per_client`) sólo se calcula para admin: es la vista global.
+
+### Orden de los encabezados (listado de tickets)
+
+El orden va al **servidor** (`?sort=&dir=`), no al navegador: la lista está
+paginada, así que ordenar sólo la página visible repetiría y omitiría filas al
+cambiar de página.
+
+| Regla | Por qué |
+|---|---|
+| `sort` es una **clave de lista blanca** (`code`, `fecha`, `medium`, `client`, `state`, `delivery`), validada con `in:` | aceptar el nombre de columna del cliente sería inyección SQL por otra vía |
+| **Desempate por `t.id`** siempre | sin clave única, dos filas con la misma fecha se intercambian entre páginas |
+| **`NULLS LAST`** en todos los campos | PostgreSQL pone NULL *primero* en DESC: sin esto, ordenar por fecha descendente mostraba los 7 tickets sin fecha arriba |
+| Al reordenar, volver a la página 1 | la fila que estabas viendo ya no está en el mismo lugar |
+| **«Entrega» ordena por `delivery_at - fecha`** (duración), NO por `delivery_at` | la columna muestra "cuánto se demoró"; ordenar por fecha absoluta ponía arriba los enlaces más recientes (~2 h) y dejaba abajo los más lentos (140 h). DESC = más demorado primero |
+
+Verificado con 1.686 tickets: ascendente y descendente cubren el mismo
+conjunto, sin duplicados.
+
+### Segmentación por cliente (sólo admin)
+
+El admin ve el **global** por defecto y puede **segmentar** por cliente en las
+tres pestañas. Un cliente común nunca ve el selector: su alcance ya está
+acotado en el servidor y pedir otro cliente le da **403**.
+
+| Pestaña | Endpoint | Parámetro | Efecto |
+|---|---|---|---|
+| Tablero | `/soporte/tablero` | `?client=` | totales, `by_client`, `by_channel` acotados |
+| Tickets | `/soporte/tickets` | `?client=` y `?preset=` | listado y corte acotados |
+| Reportes | `/soporte/reportes` | `?client=` y `?preset=` | serie, tendencia, mezcla, medios y margen acotados |
+
+`onClientChange()` en la vista recarga las tres: el operador elige el cliente
+**una vez**. `period.client` declara el segmento activo, y el testigo de
+cobertura se recalcula para ese cliente (un cliente con 1 día de datos y un
+botón "último año" muestra su único día, no un año vacío).
+
+**Throttle**: las rutas de lectura del módulo están en 120 req/min. El harness
+usa una IP propia por corrida (`REMOTE_ADDR` sintética) porque el throttle de
+Laravel agrupa por IP y dos ejecuciones seguidas agotaban la ventana.
+
+### Gráficos y reportes
+
+Los gráficos son **SVG generados en el servidor** (`App\Services\Soporte\Charts\SvgCharts`),
+no una librería JS. El proyecto no tiene Chart.js/ApexCharts y no hace falta: el
+servidor ya tiene los datos agregados y emite ~15 KB de SVG contra 200-400 KB de
+JS que el navegador parsearía en cada carga. El microservicio original hace lo
+mismo (`app/web/charts.py`).
+
+`GET /soporte/reportes` calcula todo **localmente**. No se proxya a
+`/api/v1/metrics/*` porque:
+
+| | Origen | Local |
+|---|---|---|
+| Latencia | 876-939 ms | **7 ms** en cache caliente, 76 ms frío |
+| Reloj | `first_response_seconds` (heurística de texto) | **entrega verificada** por `shares` |
+| Filtro por canal | no | sí |
+| Origen caído | no funciona | sí |
+
+**Trampa corregida**: la etiqueta del total sobre cada barra debe usar `base`
+(tickets de soporte), no `total` (que incluye avisos de prensa). Con `total`, en
+2026-11 la etiqueta decía 228 mientras la barra sumaba 185.
+
+**Trampa de SQL**: `whereIn(DB::raw("to_char(fecha, 'YYYY-MM')"), ...)` impide
+usar el índice de `fecha`. Usar `whereBetween('fecha', [...])` con el rango de
+los meses.
+
+**Escapado obligatorio**: los nombres de medio y los textos vienen del chat de
+WhatsApp. `SvgCharts::e()` los escapa; el harness verifica que no haya XSS.
+
+Base del margen de pérdida: `config('soporte.channels_total')` (250),
+`capture_hours` (24) y `capture_interval_minutes` (15). Son **configuración**,
+no datos medidos, y replican lo que el origen lee de `settings.channels_total`.
+
+### Verificación
+
+```bash
+cd app
+php tests/harness_soporte_module.php      # 180 aserciones: scope, espejo, relojes, gráficos, presets, segmentación, corrección, orden, HTTP
+php tests/harness_route_contract.php      # ninguna ruta huérfana
+php tests/harness_shares_module.php       # el módulo de compartidos sigue igual
+php tests/tailwind_coverage_check.php     # clases nuevas en el CSS compilado
+```
+
+### Rollback
+
+```bash
+cd /www/wwwroot/cloud.mediaserver.com.co/Tcloud_v2
+git revert <commit>
+cd app && php artisan migrate:rollback --step=3   # tk_*, tk_client_user, índice LOWER(username)
+systemctl reload php84-php-fpm
+```
+
+Todas las migraciones son aditivas. El espejo se puede reconstruir con
+`soporte:sync --full` en ~9 s. La API key `mct_...` se revoca desde el panel del
+microservicio sin afectar a Tcloud.
+
+## Extractor con IA de Grabación a demanda (`grabacion-ia-extractor`, 2026-12-18)
+
+Capa de IA sobre el análisis de URLs de Grabación a demanda. El cliente pega la página
+del medio; cuando el patrón y el HTML no bastan, un LLM (gateway LiteLLM) extrae el
+stream — con Chrome headless si el player lo arma por JS — y guarda un **skill** de esa
+plataforma: la próxima emisora del mismo sitio se resuelve SIN llamar al gateway.
+
+### Cadena y archivos
+
+```
+pegar URL ─▶ SkillExtractor::analizar()
+   ├─ 1. SKILL (grabacion_ia_skills, SkillExecutor en PHP puro)   ← tokens 0
+   ├─ 2. DETERMINISTA (StreamResolver: directa/icecast/HTML)       ← tokens 0
+   └─ 3. IA (LiteLLMClient → gateway LiteLLM; Chrome via BrowserStrategy)
+          └─ éxito ⇒ upsert del skill (ejecutar → validar → corregir → actualizar)
+```
+
+| Pieza | Rol |
+|---|---|
+| `app/Services/GrabacionDemanda/Ia/LiteLLMClient.php` | `POST /v1/chat/completions` (Bearer), `GET /v1/models`, `probarConexion`, parseo JSON robusto (`extraerJson`), fallback al modelo secundario. La key va SIEMPRE en header, jamás en logs/respuestas. |
+| `app/Services/GrabacionDemanda/Ia/ExtractionPrompt.php` | Prompt con HTML como DATO no confiable (anti prompt-injection), schema JSON cerrado, validación de `stream_url` (SSRF) y de `skill_propuesto` (vocabulario cerrado). |
+| `app/Services/GrabacionDemanda/Ia/SkillRepository.php` | Memoria: `buscar` (3 niveles: path exacto → host-wide → plantilla `/{cc}/{slug}/`), `upsertPropuesta` (guarda `ultima_plantilla_previa`), `registrarAcierto/Fallo` (umbral → `revision`), `desactivar`, `pedirReentrenamiento`. Auditoría `grabacion.ia.skill.*` en laravel.log. |
+| `app/Services/GrabacionDemanda/Ia/SkillExecutor.php` | Ejecuta plantillas SIN red: `regex`, `css` (subset→XPath), `json_path`, `url_pattern` (slug/host). Devuelve `{ok,candidate,error}`, nunca excepciones. |
+| `app/Services/GrabacionDemanda/Ia/BrowserStrategy.php` | Sidecar: `exec()` de `app/scripts/ia/renderizar_pagina.py` como `www` con `timeout 35s`. Comando custom configurable; sin runner → se salta con motivo. |
+| `app/scripts/ia/renderizar_pagina.py` | Playwright + `/usr/bin/google-chrome` (`--no-sandbox`), `wait_until="commit"`, hace CLICK en los botones de play para disparar el stream, intercepta requests de red y devuelve `{html, encontre}` JSON. Guard SSRF propio (DNS + hosts privados; candidatos filtrados al final). |
+| `app/Services/GrabacionDemanda/Ia/SkillExtractor.php` | Orquestador: skill → determinista → IA; si la IA pide navegador, segundo pase con HTML renderizado + `candidatos_detectados` + `streams_interceptados`; RESCATE determinista post-render (sondea los candidatos literales, audio primero) si el modelo no elige. |
+| `app/Services/GrabacionDemanda/Ia/GrabacionIaSettings.php` | Settings en `system_settings` (`grabacion.ia.*`), key cifrada con app key, `enmascarar()` para la UI, `guardar()` que NO pisa la key si llega vacía o enmascarada. |
+| `app/Services/GrabacionDemanda/Ia/IaUso.php` | Telemetría `grabacion_ia_uso` (tecnica/resuelto_por/tokens/duracion/host_norm) y `resumen()` (pct_skill) para la pestaña. |
+
+### Configuración (pestaña "Configuración del módulo", SOLO admin)
+
+Endpoints con guard doble (middleware `admin` + `isAdmin()`):
+`GET/POST /grabacion-a-demanda/config`, `GET /config/modelos`, `POST /config/probar`,
+`GET /skills`, `POST /skills/{host}/desactivar`, `POST /skills/{host}/re-entrenar`.
+La key viaja enmascarada (`sk-Ffct…hpxng`); guardarla vacía la conserva. Defaults:
+`model_primary=opencode_go/deepseek-v4.1-flash`, `model_fallback=opencode_go/glm-5.3-flash`,
+`ia_activa=1`, `tecnologias=[html,playwright,selenium]`, `max_tokens_input=120000`,
+`skill_umbral_fallos=3`.
+
+- **Carga al abrir la pestaña**: el botón de Configuración SIEMPRE llama `loadConfig()` y
+  `cargarNodos()` (antes `if (!iaConfig)` nunca ejecutaba porque `{}` es truthy y la UI se
+  veía vacía). `GrabacionIaSettings::paraUI()` agrega `actualizado_at` (max `updated_at` de
+  `system_settings` con prefijo `grabacion.ia.%`) y la vista muestra «Última configuración
+  guardada» + botón «Recargar guardada»; la tabla de patrones aprendidos se llena con
+  `GET /config` (`skills`).
+- **Nodos del pool**: tabla (`Nodo · Tipo · Rol · Estado · Link · Ruta · Última reserva ·
+  Acciones`) con búsqueda `nodoSearch` (`nodosFiltrados()`) y paginación de 9 por página
+  (`nodosPorPagina`, `nodosPaginas`, `nodoPaginaActualNumero`, `nodosPaginaActual`,
+  `pageNumbersNodos`), contador «X de Y nodos» y pager «‹ ›».
+
+### Trampas conocidas
+
+- **La IA es el ÚLTIMO recurso, no el primero**: skill y determinista no gastan tokens.
+  El modelo no inventa URLs (regla del prompt) y todo stream pasa por sonda (ffprobe) antes
+  de aceptarse; el veredicto lo da la sonda, no el modelo.
+- **El gateway es de RAZONAMIENTO**: con `max_tokens` muy bajo devuelve `content:""` y
+  quema los tokens en `reasoning_content` (mínimo razonable para probar: 256).
+- **Http::fake() ACUMULA stubs** (no reemplaza): en harness/harnesses, resetear con
+  `Http::swap(new Factory())` antes de cada fake o un stub viejo atiende el request
+  siguiente. Ver `tests/harness_grabacion_ia.php` (`h_http_fake`).
+- **onlineradiobox**: el stream real vive en el atributo `stream` del botón
+  `button.station_play` (el .m3u8 de minutemedia es un VIDEO PUBLICITARIO). El skill
+  aprendido es `css: button.station_play @ stream`; el rescate determinista puntúa
+  audio > `/stream` > m3u8 > video para no elegir el anuncio.
+- **Hosts de prueba en harness**: usar IP pública literal (`93.184.216.x`); un dominio
+  `.test` no resuelve y el guard SSRF lo rechaza antes de llegar a la capa que se prueba.
+- **Deploy del sidecar**: requiere `python3` + `playwright` (ya instalados) y Chrome del
+  sistema; no necesita `playwright install` (usa `executable_path`).
+- **Redirect a la portada = slug inexistente**: si el enlace original tenía ruta y la
+  descarga termina en `/` (`StreamResolver::descargarPublicaConFinal` expone la URL final),
+  se responde `no_grabable` con motivo claro ANTES de skill/IA (0 tokens). Caso real:
+  `onlineradiobox.com/co/localiente1330` (mal escrito) redirige a `/`; la página válida es
+  `co/lacaliente1330`.
+- **El skill extrajo candidato y la sonda lo rechazó**: NO se escala a IA ni se penaliza el
+  skill. La IA vería el mismo HTML y propondría el mismo stream; se corta con el motivo de
+  la sonda (`skill_candidato_no_grabable`). Solo un candidato inválido (SSRF) o un
+  `sin_match` del executor cuentan como fallo del skill.
+- **La sonda `probar-url` también falla si el upstream responde 502**: `live.voltajedigital.com`
+  (stream de La Caliente 1330) respondió HTTP 502 desde este host/grabador; el mensaje "no
+  pudo leer ese origen" es real, no un bug de extracción.
+
+### Verificación
+
+```bash
+cd app
+php tests/harness_grabacion_ia.php          # 60+ aserciones con gateway FAKED (cero tokens)
+php vendor/bin/phpunit tests/Unit/LiteLLMClientTest.php tests/Unit/SkillExecutorTest.php --no-coverage
+php tests/harness_route_contract.php        # 361 rutas, 0 huérfanas
+php tests/harness_grabacion_demanda.php     # el flujo del cliente sigue igual
+php tests/tailwind_coverage_check.php
+```
+
+Prueba real (hecha 2026-12-18, consumos en `grabacion_ia_uso`):
+`onlineradiobox.com/co/potencialatina` → IA + Playwright → stream
+`radiohd.streaminghd.co:7132/stream` + skill creado; segunda emisora
+(`co/super`) resuelta por SKILL con `tokens_in=0`.
+
+### Rollback
+
+`git revert` + `php artisan migrate:rollback --step=1` (dropea skills/uso y borra los
+settings `grabacion.ia.*`). El análisis vuelve al comportamiento determinista puro.
+
+## Grabación a demanda (`grabacion-a-demanda`, 2026-12-17)
+
+Módulo `/grabacion-a-demanda` (cliente, **abierto a todo usuario autenticado sin flag ni
+middleware**: la entrada está en el sidebar inmediatamente después de "Solicitud Puntual").
+El cliente pega la **página donde se emite** un medio (no el link del stream), el sistema
+extrae el stream, dice si es grabable, reserva una franja horaria en un slot del grabador
+y entrega enlaces de solo lectura del **rango pedido**, con 3 días de vigencia.
+
+Es el hermano de Solicitud Puntual con otra fuente: Solicitud Puntual entrega material que
+el catálogo 24/7 ya grabó; Grabación a demanda graba una emisión que **no está** cubierta.
+
+### Flujo (4 pasos)
+
+```
+1. pegar URL ──▶ StreamResolver (SSRF-guard) ──▶ SondaRemotaService (ffprobe en el grabador)
+2. fecha + franja ──▶ PoolSlotsService::disponibilidad (slots libres/ocupados sin identidad)
+3. confirmar ──▶ ReservaService::crear (slot auto-asignado + EXCLUDE gist en BD)
+4. entrega ──▶ grabacion:tick (enciende/apaga canal) ──▶ EntregaService (shares por bloque)
+```
+
+### Piezas
+
+| Archivo | Rol |
+|---|---|
+| `app/Services/GrabacionDemanda/StreamResolver.php` | URL → stream + nombre + tipo. Capas: proveedor conocido / extensión / icecast / parseo HTML (og:audio, `<audio>`, player JS, `.m3u8` en sueltos). Guard SSRF en cada salto de redirect. |
+| `app/Services/GrabacionDemanda/SondaRemotaService.php` | `POST {grabador.base_url}/probar-url` (fail-closed: sin sonda no se reserva). |
+| `app/Services/GrabacionDemanda/PoolSlotsService.php` | Pool = `canales` con `pool='demanda'` (`pool_rol='base'` permanentes + `'extra'` reutilizables + temporales). Disponibilidad por ventana, alternativas, auto-asignación, slot temporal. |
+| `app/Services/GrabacionDemanda/ReservaService.php` | Dominio: analizar (cache 10 min), crear (rechaza ventana pasada, idempotente en doble clic), ampliar (atrás = más material grabado; adelante = revalida slot), revocar, historial, payload. |
+| `app/Services/GrabacionDemanda/ProgramadorVentana.php` | Bordes de ventana: `inicio − pre_roll` configura+activa el canal (deteniendo ffmpeg previo), envía `detalle` (cliente + `motivo` del paso 3) y arranque manual; `fin + post_roll` entrega material; radio permanece activa (LRU 6) y TV sigue 3 h extra antes de apagar. `programada → grabando → lista/parcial/liberada`. |
+| `app/Services/GrabacionDemanda/EntregaService.php` | Materializa la carpeta-día vía `StorageSyncService::syncFolder` (Mis Archivos es el único escritor de `files`), parsea `codigo_DDMMYYYY_HHMMSS.ext`, tolerancia de borde 60 s, un share read-only por bloque, snapshot en `grabacion_reserva_items`. |
+| `app/Services/GrabacionDemanda/ReporteDemandaService.php` | "Control por cliente" (admin): ventana 45 días por defecto, presets, totales exactos, detalle acotado, TXT sin límite. Mismo patrón que `PuntualReportService`. |
+| `app/Services/GrabacionDemanda/GrabacionSettings.php` | Override en caliente por `system_settings`: `grabacion.link_days`, `grabacion.pre_roll_minutes`, `grabacion.post_roll_minutes`, `grabacion.max_temporales`, `grabacion.auto_slot`. |
+| `app/Http/Controllers/GrabacionDemandaController.php` | HTTP + `session('user_id')`; control con guard admin doble (middleware + controller). |
+| `app/Console/Commands/GrabacionTickCommand.php` | `grabacion:tick` (cada minuto; cron del host `/www/server/cron/tcloud_grabacion_tick.sh` — el scheduler de Laravel está comentado en este host). |
+| `app/Console/Commands/GrabacionBootstrapPoolCommand.php` | `grabacion:bootstrap-pool` — siembra/adopta slots base (`pool_rol='base'`; informe por defecto; `--apply --yes`). |
+| `app/Console/Commands/GrabacionAdoptarSolicitudesCommand.php` | `grabacion:adoptar-solicitudes [--base-radio=6] [--apply --yes]` — toma posesión de `Solicitudes_*` como pool (6 base + resto extra), retira `Demand_RAD_*` y marca `Demand_TV_*` como base. |
+| `app/resources/views/grabacion_demanda/index.blade.php` | Vista Alpine (4 pasos + historial + control admin + tour `startGrabacionTour`). |
+
+### Modelo de datos
+
+`grabacion_reservas` (la solicitud es la fuente de verdad, no el share) +
+`grabacion_reserva_items` (snapshot de cada bloque; `file_id`/`share_id` ON DELETE SET NULL) +
+`canales.pool`/`canales.temporal`.
+
+**Exclusividad**: `EXCLUDE USING gist (canal_id WITH =, tstzrange(inicio, fin, '[)') WITH &&)
+WHERE status IN ('programada','grabando')` (requiere `btree_gist`). Un slot ocupado solo
+bloquea su TRAMO: fuera de esa franja vuelve a estar libre. Unique parcial
+`idx_grabacion_reservas_unique_live` para idempotencia del doble clic (23505 → devuelve
+la reserva existente; 23P01 → 409 `slot_ocupado`).
+
+**Estados**: `programada → grabando → lista | parcial → liberada`; `revocada`, `fallida`.
+`expired`/`expirada` se deriva de `link_expires_at` (no se guarda).
+
+### Pool de slots
+
+El módulo **adoptó los `Solicitudes_01..08`** de radio (antes manuales) con
+`grabacion:adoptar-solicitudes --apply --yes`, preservando su configuración
+(`duracion_grabacion`, `formato_salida`, etc.):
+
+- `Solicitudes_01..06` → `pool='demanda'`, `pool_rol='base'`: permanentes en el pool.
+- `Solicitudes_07..08` → `pool='demanda'`, `pool_rol='extra'`: reutilizables on-demand
+  (se activan/actualizan por reserva; al terminar se apagan pero NO se borran).
+- `Demand_RAD_*` y `Demand_TV_*` (placeholders viejos) se borraron local + remoto.
+- TV usa el mismo prefijo `Solicitudes_TV_01..03` (`pool_rol='base'`, formato `.mp4`,
+  00:21:00), creados con `grabacion:bootstrap-pool --tv=3 --apply --yes`; los canales de prueba
+  `tv_Siglo_01..10` (y su remoto `tv_siglo_01`) se eliminaron.
+
+Capacidad por tipo: `base + extras`, donde extras cuenta (`temporal=true` +
+`pool_rol='extra'`) y tope = `grabacion.max_temporales` (default 4).
+Radio por defecto: 6 base + 4 extras = **10 simultáneos**; TV: 3 base + 4 extras = 7.
+Si excede, `grabacion.auto_slot` crea un temporal (`Dem_RAD_xx`/`Dem_TV_xx`) que se
+libera con `PoolSlotsService::liberarTemporal()` al terminar su última reserva (borra remoto
+y desvincula local). `grabacion:bootstrap-pool` crea/usa `pool_rol='base'` y cuenta
+solo base; `TcloudApiService::crearCanal` respeta `$canal->activo`.
+
+**Grabación permanente de radio (6 últimos) y cola de 3 h en TV**
+
+- `canales.pool_ultimo_uso_at` / `canales.pool_mantener_hasta` (migración
+  `2026_12_19_180000_add_pool_tracking_to_canales`) ordenan la vida después de la reserva.
+- **Radio**: al cerrar una reserva de un canal no temporal no se apaga; queda grabando el
+  último stream con `activo=1`. `PoolSlotsService::mantenerRadioActivos()` mantiene como
+  máximo `grabacion.radio_activos_permanentes` (default **6**) los nodos usados más
+  recientemente (LRU); apaga los idles más viejos (no toca canales con reserva viva). No se
+  vuelve al link inicial: el siguiente cliente reasigna el nodo y queda grabando el nuevo.
+- **TV**: al cerrar la reserva se entrega el material en `fin + post_roll` normal (25 min)
+  pero el canal sigue grabando hasta `fin + grabacion.post_roll_tv_minutes` (default
+  **180 min**); el tick lo apaga al vencer (salvo reserva viva) y libera si era temporal.
+- Al reutilizar un nodo activo (fondo de radio o cola TV), `ProgramadorVentana::encender()`
+  detiene el ffmpeg previo (`TcloudApiService::detenerGrabacion`) antes de cambiar link y
+  arrancar, para no grabar el stream viejo hasta terminar el bloque. Si hay otra reserva
+  viva en el canal, el tick posterga el encendido hasta que termine.
+- `Configuración → Nodos del pool` (solo admin) lista estado/link/ruta/última reserva y
+  permite activar/desactivar manualmente (`POST /config/nodos/{canal}/{activar|desactivar}`);
+  los nodos de TV con link puesto pueden activarse a mano (indefinido hasta desactivar o
+  nueva reserva). `PoolSlotsService::activarBaseRadio()` activa los 6 base iniciales.
+
+### Latencia de análisis y sonda
+
+- `SondaRemotaService::sondear()` cachea el resultado en Redis por
+  `(base_url grabador, url_stream)` durante `grabacion.sonda.cache_ttl` (default 120 s;
+  `0` desactiva). Un ffprobe de HLS tarda ~2.5-3 s; el segundo sondeo del mismo stream es
+  ~1 ms. Solo se cachea `disponible=true` (fallo de red no se cachea; `grabable=false` solo
+  15 s).
+- Referencia medida: análisis fresco determinista de TV (colombia.com/Gamarra) ~4.3 s
+  (fetch página ~0.4 s + sonda ~2.5 s); reutilización de registro + sonda cacheada ~0.15 s;
+  carga de `/grabacion-a-demanda` ~0.43 s.
+- El 429 del preview (`PreviewProxyService`) era por el cupo viejo de 8 MB: con HLS de TV
+  el token se agotaba y hls.js quedaba reintentando/spinner. Subido a 64 MB/token y
+  256 MB/usuario.
+
+### Grabador (cross-repo)
+
+`POST /api/probar-url` en `Sistema_Grabador_Tcloud/app.py` (T5.1): ffprobe de solo lectura
+con allowlist de esquemas (`http/https`; bloquea `file:`, `concat:`, `subpipe:`, etc.) y
+rechazo de destinos privados por DNS. **El servicio `tcloud-grabador.service` necesita
+restart** tras desplegar ese endpoint (hecho el 2026-12-17).
+
+Depuración: fila `configuraciones_depuracion` "Grabación a demanda" sobre
+`.../Puntual_conf/demanda`, retención **6 días** (> 3 de vigencia de enlaces). La regla
+"Puntual Siglo" (6 días sobre `Puntual_conf/`) también la cubre.
+
+### Verificación
+
+```bash
+cd app
+php tests/harness_grabacion_demanda.php          # 40+ aserciones (PG + disco + HTTP)
+php tests/harness_route_contract.php             # 354 rutas, 0 huérfanas
+php tests/harness_shares_module.php              # guard de compartidos
+php vendor/bin/phpunit tests/Unit/StreamResolverTest.php --no-coverage
+php tests/tailwind_coverage_check.php
+php artisan grabacion:tick --dry-run
+```
+
+### Operación y rollback
+
+- `php artisan grabacion:tick` cada minuto (cron del host + `routes/console.php`).
+- `grabacion:bootstrap-pool [--apply --yes]` crea/adopta slots; `--radio=N --tv=N`.
+- Health del pool y reservas fallidas: pestaña "Control por cliente" (admin).
+- Rollback: `git revert` + `php artisan migrate:rollback --step=2` (el `down` saca los
+  slots del pool y suelta tablas/columnas; los slots remotos se limpian con
+  `eliminarCanal` si se desea). Los enlaces ya creados vencen solos a los 3 días.
+
+### Caveats
+
+- **Sonda obligatoria (fail-closed)**: si `POST /api/probar-url` no está desplegado o el
+  grabador no responde, el análisis devuelve `no_grabable` con motivo; no se reserva.
+- **Cobertura por bloques**: el cron del grabador en este host corre cada 14/15 min con
+  bloques de 21 min. La confirmación muestra la cobertura estimada (`inicio−5` a
+  `fin+25`); los bloques pueden empezar antes/terminar después, y la entrega selecciona
+  los que solapan con el rango con tolerancia de 60 s.
+- **El depurador borra a los 6 días**; un enlace sigue vivo hasta 3 días — margen de 3 días
+  para descargar. Si se sube `grabacion.link_days` por encima de 6, subir también la
+  retención del depurador.
+- **No hay headless**: páginas cuyo player se arma 100 % con JavaScript responden
+  `sin_stream` (no grabable por ahora).
+- **Progreso en vivo del análisis**: `POST /grabacion-a-demanda/analizar-progreso`
+  responde NDJSON (`{type:'paso', id, estado, texto}` y al final
+  `{type:'resultado', analisis}`). `SkillExtractor::analizar()` recibe un callback de
+  progreso (`sitio → patrón/HTML/IA/navegador → sonda → listo`); la UI lee el stream con
+  `fetch` + `ReadableStream` y pinta los pasos debajo del formulario. El endpoint síncrono
+  `/analizar` se conserva para compatibilidad. `X-Accel-Buffering: no` evita que nginx
+  acumule los chunks.
+- **Play real con navegador antes de rendirse (0 tokens)**: si el candidato de skill/HTML no
+  pasa la sonda, `SkillExtractor::intentarConNavegador()` abre la página con Playwright
+  (bloqueando hosts de publicidad), pulsa play (`button.station_play` primero), espera hasta
+  5 s a que cargue el media y valida los requests `<audio>/<video>` reales (`media`). Si solo
+  hay m3u8 de anuncios, no se elige. Si la señal no carga, responde `no_grabable` con «se
+  cayó / valida el enlace» sin llamar a la IA. El script devuelve `media`, `media_status` y
+  `reproducido`; `BrowserStrategy::renderizar()` los propaga.
+- **Visibilidad del link detectado**: en el paso 1 el bloque «Link de streaming detectado» (y el
+  campo «Tipo») se renderiza SOLO para admin (`@if($esAdmin)`). Para admin el link sale **plegado**
+  por defecto (`verLinkStream=false`) con un botón chevron que despliega/oculta la URL; se vuelve a
+  plegar al analizar o resetear. El cliente ve únicamente el
+  campo editable «Nombre del medio» (prellenado con `nombre_sugerido` y personalizable; ese
+  valor es el que queda como `nombre_medio`) más el mini player/confirmación. El
+  `analisis.url_stream` sigue en el payload porque el `<audio>` lo necesita para reproducir.
+- **URL del stream nunca llega al cliente (PreviewProxyService)**: el payload de
+  `/analizar` y `/analizar-progreso` se sanea por rol. Admin conserva `url_stream`,
+  `candidatos`, `veredicto_detalle`, `skill`. Cliente NO recibe `url_stream` ni
+  `candidatos` ni `url_pagina`; recibe `preview_url` opaco (`/grabacion-a-demanda/
+  preview/{token}`) y `es_hls`. `reservas/{store,historial}` tampoco exponen
+  `url_stream`/`url_pagina`. El `<audio>`/hls.js usa `preview_url`; en DevTools solo se
+  ven URLs de Tcloud. Para HLS el proxy reescribe variants/segmentos/keys a ids hijos
+  opacos; fail-closed si un URI no se puede proxear. Token aleatorio ligado a
+  `user_id`, TTL 900 s, reutilizado por (usuario, stream) mientras no esté casi agotado
+  (>=90% del cupo emite token nuevo), cupo atómico de bytes por token (**64 MB**) y por
+  usuario (**256 MB**), tope de 300 s, SSRF con ip pública + pin
+  `CURLOPT_RESOLVE`, hosts restringidos al dominio base del stream raíz, y
+  Content-Type allowlist + `nosniff`. El proxy además envía a cada request upstream
+  `Referer` = página original y `User-Agent` de navegador (playlists, segmentos, keys y
+  redirects), para proveedores que validan encabezados. La extracción con Playwright usa
+  headers/cookies reales del navegador. **Pendiente**: la sonda `/api/probar-url` y el ffmpeg
+  de grabación todavía no reciben headers del sitio (el grabador soporta
+  `ffmpeg_args_pre` con `-user_agent`/`-headers`), así que si un medio exige `Referer` para
+  grabar hay que agregarlo en `SondaRemotaService`, `/api/probar-url` y `ProgramadorVentana`.
+  Nota: un audio que suena se puede capturar de la salida del equipo; esto protege la URL y
+  encarece el abuso, no es DRM.
+- **Historial de búsquedas + registro de dominios (paso 1)**: `grabacion_busquedas` (por
+  usuario, URL + hash únicos, `veces`, `ultima_busqueda_at` con microsegundos, `veredicto`,
+  `media_kind`, `tecnica`, y `url_stream` **solo server-side**) registra TODAS las búsquedas
+  (reservables o no; también cache hit) vía `GrabacionBusquedaService`. Retención 1 año.
+  `grabacion_dominios` guarda una guía global por host (`host_norm` único, nombre, última URL,
+  veces/aciertos), tope 3000 dominios y retención 1 año (purga oportunista 1/hora). Re-analizar
+  la MISMA URL del usuario reutiliza la extracción guardada durante **36 h** (`url_stream_at`,
+  `GRABACION_DEMANDA_REUSO_HORAS` / `grabacion.registro.reuso_horas`) y solo revalida la sonda
+  (`SkillExtractor::reutilizarRegistro`, `tecnica='registro'`, 0 IA, 0 fetch); pasada la ventana
+  se vuelve a extraer (skill/HTML/IA) para actualizar el link. Si la sonda falla cae a la
+  extracción normal. Para otro path del mismo dominio sigue mandando el skill
+  (`patron`: «Este dominio ya existe en el registro…»). `GET /grabacion-a-demanda/busquedas`
+  devuelve las últimas 30 del usuario; si es admin agrega `dominios` (últimos 30 dominios guía).
+  El paso 1 usa un grid de 2 columnas en `xl` (`minmax(0,1fr) 380px`): a la derecha queda
+  **siempre desplegado** el panel **Historial de búsquedas** (`xl:sticky xl:top-4`, scroll
+  interno, botón de refrescar), cargado en `init()` y refrescado tras cada análisis; incluye
+  filtro de categoría **Todos/Radio/TV** (`histCategoria`, `historialFiltrado()`,
+  `dominiosFiltrados()`) y badge Radio/TV al inicio de cada tarjeta; cada tarjeta muestra
+  nombre, URL, veredicto/técnica y al hacer click rellena la URL y re-analiza.
+  Migraciones: `2026_12_18_191000_create_grabacion_busquedas_table`,
+  `2026_12_19_160000_extend_grabacion_busquedas_and_create_dominios_table`.
+- **Sugerencia de cobertura por LINK DE STREAMING (Solicitud Puntual)**:
+  `PuntualLinkService::sugerir()` cruza el `url_stream` extraído con los canales reales del
+  grabador (`GET {base_url}/canales`: `link_origen` ↔ `ruta_descarga`) y mapea `ruta_descarga`
+  contra la ruta física de `medios` (`storage_providers.base_path + medios.subpath`). NO usa
+  nombre/slug para sugerir. Para `api.mediaserver.com.co/<codigo>` resuelve el `Location` final
+  (ej. `BG_Tropicana` → `TROPICANAAAC.aac`) y lo cachea 6 h; el índice completo se cachea 5 min
+  (`grabacion:puntual:coverage_stream_index:v1`). Match por URL canónica (host+path+query sin
+  tracking), host+path y claves de proveedor (`mdstrm` id, `streamtheworld` código). Devuelve
+  `puntual_sugerencia` en la respuesta de análisis (`coincidencias[]` con name/region/storage/
+  asignado/url_destino/via). Un mismo stream grabado en dos medios devuelve ambos; Tropicana
+  Bogotá devuelve solo `TROPICANA` (no las variantes regionales). La UI muestra el banner azul
+  tarjeta llamativa (gradiente azul/índigo, icono con `animate-ping`, CTA blanco con
+  `animate-pulse`) que dice exactamente: «No es necesario que pidas grabación a demanda: este
+  medio lo tenemos dentro de nuestra cobertura, lo puedes pedir en Solicitud Puntual.»; el CTA
+  enlaza a `/solicitud-puntual?q=<nombre>&kind=<tipo>` (o `/files` si ya está asignado). La
+  vista de Solicitud Puntual lee `?q=&kind=` en `init()`
+  para preferir la búsqueda. Si el grabador no responde, no hay sugerencia (no se inventa por
+  nombre).
+- **Fecha personalizada con calendario (paso 2)**: el paso 2 muestra un panel «Fecha y franja
+  horaria» con `<input type="date" x-model="fechaPicker" :min="hoyIso()">` + botón calendario
+  que llama `showPicker()`; `form.fecha` sigue en `dd/mm/yyyy` para la API y se sincroniza con
+  `fechaPicker` (ISO) al elegir en el calendario o en los botones Hoy/Mañana/Pasado mañana
+  (activos con `esFechaRapida`). `cargarDisponibilidad()` envía `form.fecha` directo (no
+  re-convertir con `toDisplay`, bug que rompía la carga de slots).
+- **Solo ventanas futuras + duración (radio y TV)**: con fecha = hoy, el mínimo de «Desde» es
+  el siguiente bloque de 5 min en hora Bogotá (`ahoraBogota()`/`minHoraHoy()`); si el usuario
+  escribe una hora anterior, `cambioDesde()` la **ajusta a ese mínimo** y muestra toast «No se
+  puede seleccionar una hora anterior a la actual…». El rango inválido muestra `ventanaError()`
+  y deshabilita «Ver y confirmar». Si hoy ya no quedan horas válidas pasa a mañana. El backend
+  también rechaza `disponibilidad` con `inicio <= now()` (`ventana_pasada`, 422) además de
+  `crear`. Botones de duración 1/2/3 horas (`duracionSeleccionada`, default **60 min**,
+  `aplicarDuracion()`): al cambiarlos se recalcula «Hasta»; al cambiar «Desde» se conserva la
+  duración seleccionada (`cambioDesde()`/`cambioHasta()`).
+- **Arranque manual del grabador al iniciar ventana**: `ProgramadorVentana::encender()` (tick
+  cada minuto al entrar en `inicio - pre_roll`) configura el canal, lo activa (`activo=1`) y
+  llama `TcloudApiService::iniciarGrabacion()` → `POST /api/grabador/iniciar {canal_id}`. El
+  cron automático del grabador corre cada ~14-15 min; sin este POST una ventana que empieza
+  antes del próximo ciclo se perdía/arrancaba tarde. Si el arranque manual falla se loguea
+  `grabacion.tick.inicio_manual_fallo` y el cron automático retoma el canal activo.
+- **Slot libre auto-asignado (paso 2)**: el backend sigue eligiendo el primer slot libre
+  (`disponibilidad.asignado`, orden por `canales.id`). La UI resalta esa tarjeta con borde/ring
+  verde y badge «Asignado auto»; el aviso verde nombra el slot. Si no hay libres y
+  `puede_crear_temporal`, avisa que se creará un slot temporal automáticamente.
+- **Nombre del medio desde la estación**: `StreamResolver::nombreDesdeHtml()` prioriza
+  `radioName`/`data-radio-name`/`stationName` (si es único), JSON-LD `RadioStation`, `og:title`
+  / `twitter:title`, `<title>`, `<h1>` y al final `og:site_name`/host. Evita que una ficha de
+  OnlineRadioBox quede como «OnlineRadioBox.com» cuando `radioName="El Sol"` está en el botón.
+  El prompt de IA también pide nombre de estación (no site_name).
+- **Mini player + confirmación de señal (paso 1)**: tras el análisis grabable, la UI muestra
+  un `<audio>` con `analisis.url_stream` y botones "Sí, se escucha" / "No se escucha". Para
+  `media_kind='tv'` usa un `<video>` pequeño `max-w-[320px] aspect-video` (16:9, 320×180),
+  `preload="none"`, con botones "Sí, se ve" / "No se ve" (`esTv()`, `mediaEl()`); hls.js se
+  adjunta al elemento activo. Ambos elementos se renderizan con `x-show` (NO `x-if`) para que
+  `$refs.previewVideo`/`$refs.previewAudio` existan cuando corre `prepararReproductorHls()`
+  (con `x-if` el ref no estaba listo y el video quedaba cargando sin hls.js). Si el
+  stream es HLS (`.m3u8`, ej. `onlineradiobox.com/co/elsol1054` → `mdstrm.com/.../live.m3u8`),
+  se usa **hls.js** vendorizado en `public/js/hls.light.min.js` (fallback nativo en Safari):
+  el `<audio>` no reproduce m3u8 por sí solo en Chrome. `prepararReproductorHls()` se invoca
+  al recibir el análisis y al volver del paso 2; `destruirHls()` libera el player al avanzar
+  o resetear. Debajo del player hay un aviso visible: «el 80 % de los medios se reproducen en
+  el navegador; si aquí no se reproduce no hay problema: el grabador ya validó que el
+  streaming tiene contenido; si confías, puedes continuar». **«Continuar» está habilitado
+  para todo análisis reservable** aunque no se escuche/vea: la confirmación Sí/No es solo
+  humana; "No" detiene el audio pero NO bloquea (muestra que el grabador ya validó la señal).
+  `paso2()` solo exige `analisis.reservable`. En Blade usar `x-on:error`/`x-on:playing` en el
+  `<audio>`/`<video>`: `@error` es directiva de validación de Blade y rompe el render con HTTP
+  500.
+- **Estándar visual compartido con Solicitud Puntual**: «Mis grabaciones» usa la misma tabla
+  que «Mis solicitudes» (Fecha/Medio/Horario/Archivos/Tamaño/Estado/Acciones, búsqueda,
+  filtro estado, paginación, copiar línea de gestión con `lineaGestionReserva()` y botones
+  Ver/Ampliar/Revocar). «Control por cliente» replica el diseño de Puntual: cabecera con
+  período/preset (`ctlPreset`), fechas, estado, cliente y Exportar TXT; testigo de cobertura
+  con `ventana.etiqueta` + `registro_*_legible`; 5 tarjetas de totales; tarjetas por cliente
+  con detalle y acciones Ver/Revocar/copiar. `ReporteDemandaService` expone `linea_gestion`,
+  `links[]`, `ventana.etiqueta` y fechas legibles; el filtro de fechas envía ISO `Y-m-d`.
+- **Detalle de reserva (cliente y admin)**: en «Mis grabaciones» y en «Control por cliente»
+  cada reserva tiene botón **Ver** que abre un modal con lo pedido y lo entregado: medio/tipo,
+  fecha/horario/duración, slot, motivo, estado, archivos, tamaño, enlaces y vencimiento, con
+  botones «Abrir» (mismo patrón que Solicitud Puntual). `ReporteDemandaService::lineaDetalle()`
+  ahora incluye `links[]` (URL de share vigente, nombre, inicio, vencimiento, disponible),
+  `slot_nombre`, `links_vigentes` y `link_expires_at` (query con `items.share`), y el control
+  admin renderiza tarjetas por cliente con la tabla de detalle y chips de enlaces.
+- **Visibilidad**: la disponibilidad muestra tramos ocupados, nunca el cliente que los ocupa.
+- **Sin `user_storages`**: el acceso al material es solo por los enlaces del módulo, que
+  `ShareController::isRequestManaged()` protege (relación `grabacionReservaItem`).
+
+## Extracción de link en Medios Puntuales (`extraer-link-puntuales`, 2026-12-20)
+
+En Editar Canal de Medios Puntuales (`/grabaciones-puntuales/canales/{canal}/edit`) el
+cliente puede pegar la página del medio (donde escucha la emisora) en el campo opcional
+"Página del medio" y pulsar "Extraer link" (o simplemente pegar: se dispara con debounce).
+El sistema resuelve el stream con `POST /grabaciones-puntuales/canales/{canal}/extraer-link`
+y muestra una confirmación con el link detectado y el actual. `Link de Origen` NO se
+reemplaza automáticamente: el usuario decide con "Actualizar link" o "Mantener el actual"
+(y tras aplicar puede "Restaurar link anterior") antes de guardar. Sin guardar el canal, el
+pegado directo de la URL del stream en `Link de Origen` sigue funcionando igual que antes
+(el guardado/sincronización es el mismo `CanalController::update`).
+
+El listado `/grabaciones-puntuales/canales` incluye una tarjeta destacada "Acompañamiento
+con IA para actualizar tus registros" con badge "Apoyo con IA": explica que al editar un
+canal se puede pegar la página del medio, que aplica solo para emisoras y que también
+existe para televisión (solo canales de TV) con aproximadamente el 80 % de los medios de
+streaming que se ven desde Internet, y que siempre se pide confirmación antes de
+reemplazar el link actual. Editar Canal muestra el badge "Apoyo con IA" y adapta el texto
+de ayuda al `tipo` del grabador (`radio` → solo emisoras; `tv` → solo televisión).
+
+### Piezas
+
+| Pieza | Rol |
+|---|---|
+| `App\Services\GrabacionesPuntuales\ExtraerLinkService` | Envuelve `SkillExtractor::analizar()` con el grabador del canal. |
+| `CanalController::extraerLink` | Auth dueño/admin, throttle 30/min, NDJSON (`paso` → `resultado`/`error`); si `Accept` no es `application/x-ndjson` responde JSON `{success, resultado}` / `422`. |
+| `SkillExtractor::analizar($url, $userId, $reserva, $onProgreso, ?Grabador $grabador)` | Quinto parámetro opcional: si es null usa `grabadorSonda()`. La rama de stream directo se evalúa antes de descargar HTML. |
+| `resources/views/grabaciones_puntuales/canales/edit.blade.php` | Campo paralelo + botón + progreso inline; confirmación antes de reemplazar `link_origen` (Actualizar / Mantener / Restaurar anterior); `detalle` solo si vacío. |
+
+### Centralización
+
+No hay configuración IA ni extractor propios: `SkillExtractor` usa `GrabacionIaSettings`
+(`grabacion.ia.*`) y los skills globales (`grabacion_ia_skills`). Cambiar modelo/key/ia_activa
+en Grabación a demanda aplica a la siguiente extracción de Puntuales. Las extracciones de
+Puntuales NO insertan filas en `grabacion_busquedas` (el historial de Grabación a demanda
+queda limpio); sí registran `grabacion_ia_uso` y alimentan skills.
+
+### Verificación
+
+```bash
+cd app
+php tests/harness_puntual_extraer_link.php   # vista, auth, directo, HTML, skill, error, SSRF
+php tests/harness_grabacion_ia.php
+php tests/harness_grabacion_demanda.php
+php tests/harness_canales_cupo.php
+php tests/harness_route_contract.php
+php tests/tailwind_coverage_check.php
+```
+
+### Rollback
+
+`git revert` del cambio. Sin migración. El cambio en `SkillExtractor` (grabador opcional y
+stream directo antes de descargar) es compatible hacia atrás; revertirlo junto con el resto
+deja Grabación a demanda como antes.
+
+## Narración de la guía del dashboard (`guia-plataforma-narracion`, 2026-12-20)
+
+La guía interactiva del dashboard (`guia-plataforma-interactiva`) narra cada punto con voz
+pregrabada en ElevenLabs. **No es síntesis del navegador**: la ronda anterior retiró
+`speechSynthesis` porque «cambia muy feo, muy agresivo, se ve muy cortado, muy acelerado».
+El audio es un mp3 estático servido por nginx, como las capturas.
+
+### Las tres piezas
+
+| Pieza | Rol |
+|---|---|
+| `app/config/guia_narracion.php` | El **guion**: un `voice` por punto, emparejado por **título exacto** del paso. Voz, modelo, key, ritmo y rutas de destino. |
+| `app/public/audio/guia-plataforma/<modulo>/<NN>-<slug>.mp3` | 78 archivos (18,2 MB · 19:51 de narración). Estáticos, sin endpoint ni BD. |
+| `app/scripts/guia-narracion-generar.php` | El generador. Reanudable, valida el cupo antes de gastar y mide con `ffprobe`. |
+
+`GuiaPlataformaService::audioDelPaso()` resuelve la ruta pública **solo si el archivo existe
+en disco**; si no, devuelve `null` y la interfaz no muestra reproductor. Así el guion puede
+afinarse antes de tener audio.
+
+### Regla: el guion no viaja al navegador
+
+El payload de `/dashboard` lleva `audio` (ruta del mp3) y **nunca** `voice` (el texto). El
+texto es el insumo del generador y vive en el servidor. `harness_guia_plataforma.php` lo
+verifica (`el payload del navegador NO incluye el guion`).
+
+### Regla: el emparejamiento es por título, no por posición
+
+Los pasos se filtran por capacidad (`capability`, `admin_only`, `requires`), así que el índice
+del paso visible **no** coincide con el índice del catálogo. Un título que cambia deja de
+emparejar de forma ruidosa (el harness reporta el paso sin guion), nunca como audio equivocado
+sobre otra captura.
+
+**Si renombras un paso en `config/guia_plataforma.php`, hay que actualizar su `for` en
+`config/guia_narracion.php`** o el punto pierde su narración.
+
+### Ritmo: la narración manda (ya no son 16 s planos)
+
+| Caso | Comportamiento |
+|---|---|
+| Avance manual (default) | El usuario pulsa «Siguiente punto». La narración suena al mostrar el punto, pero **no avanza sola**. |
+| Modo automático, con mp3 | Avanza al `ended` del audio + `cola_ms` (1500 ms para que el ojo descanse). |
+| Modo automático, sin mp3 o silenciado | Cae a `autoplay_ms` / `fallback_ms` (16 000 ms). |
+| Audio que no carga | `error` rearma el temporizador: el recorrido **nunca** queda colgado en un punto. |
+
+Tecla `m` silencia. «Repetir narración» relanza el punto actual. `Esc` / «Finalizar» detienen
+el audio: cerrar la guía no deja narrando de fondo.
+
+### Costo real medido (cuenta del proyecto, plan Starter)
+
+| Métrica | Valor |
+|---|---|
+| Caracteres de los 78 guiones | 19.056 |
+| **Créditos descontados por el barrido** | **7.209** (≈ **0,38 créditos/char**, no 1) |
+| Cupo | 40.000/mes, reset el 19 → el barrido completo es **18 %**, no 48 % |
+| Voz | David `dQ0C8BEdKF2odmELvNee` · acento latinoamericano · `eleven_multilingual_v2` |
+| Tasa de habla medida | **2,83 palabras/s** (el ratio del doc, 2,5, era conservador) |
+| Duración total | 19:51 · 18,2 MB (media 234 KB por mp3) |
+
+La key **nunca** va en el repo: vive `ELEVENLABS_API_KEY` en `app/.env` (gitignored).
+`app/.env.example` solo declara el nombre de la variable. El harness barre los archivos
+rastreados buscando `sk_[A-Za-z0-9]{20,}`.
+
+### Comandos
+
+```bash
+cd app
+
+# Cuánto cuesta y cuánto dura, sin tocar la API (no consume créditos):
+php scripts/guia-narracion-generar.php --informe
+php scripts/guia-narracion-generar.php --informe --modulo=archivos
+
+# Leer el guion corrido:
+php -r '…' # o el informe por módulo; la fuente legible es config/guia_narracion.php
+
+# Generar (reanudable: un punto con mp3 se salta, cada re-roll paga créditos):
+php scripts/guia-narracion-generar.php --piloto=1        # validar el conducto con 1 punto
+php scripts/guia-narracion-generar.php --modulo=archivos # un módulo
+php scripts/guia-narracion-generar.php                   # los 78 puntos
+php scripts/guia-narracion-generar.php --forzar          # re-grabar (gasta otra vez)
+```
+
+**Invariantes del generador**: valida `GET /v1/user/subscription` antes de lanzar y aborta si
+el lote excede el cupo restante; corta el lote en el **primer 4xx** (un `output_format` o
+`model_id` inválido es sistemático: girar 78 llamadas no lo arregla); `output_format` es
+`mp3_44100_128` (**no** `mp3_128_44100` — ese devuelve HTTP 403 y cuesta descubrirlo); la key
+no se imprime ni se loguea.
+
+Tras generar: `chown -R www:www app/public/audio` y `chmod 0644` los mp3 (si el comando corrió
+como root, nginx sirve igual pero los deploys futuros como `www` no pueden reescribir).
+
+### Verificación
+
+```bash
+cd app
+php tests/harness_guia_plataforma.php        # sección 8: guion, cobertura 78/78, ritmo, key
+php tests/harness_dashboard_partials.php
+php tests/harness_route_contract.php
+php tests/tailwind_coverage_check.php
+npm run build                                # si se tocó el markup del bloque de narración
+python3 tests/playwright_guia_plataforma.py  # E2E: decodifica, suena, avanza por audio, apaga
+```
+
+El E2E verifica con **Chrome real**: que el mp3 decodifique (`readyState`/`duration`), que
+`currentTime` avance (suena de verdad), que cambiar de punto traiga su propio mp3, que en modo
+automático el punto avance al terminar la narración, y que cerrar apague el audio.
+
+### Caveats
+
+- **El cupo de sesiones de `prueba` es 6** y las corridas E2E repetidas lo agotan: el login
+  pasa 30 s sin responder y el síntoma se parece a un fallo de la guía. El script ahora hace
+  `POST /logout` al terminar. Para limpiar manualmente, solo las sesiones de la corrida y por
+  `SessionService::killSession()` — **nunca** `Redis::connection('cache')` (ver la regla
+  crítica del inicio de este archivo).
+- La key restringida solo-`text_to_speech` **no puede leer** `GET /v1/user/subscription`
+  (401 `missing_permissions: user_read`). Para validar presupuesto hace falta una key con
+  `user_read`, o el generador aborta antes de generar.
+- Nadie automatiza la verificación de que se *escuche* bien: el harness valida decodificación,
+  duración y que no sea silencio truncado, pero la prosodia la juzga una persona. Al afinar un
+  texto, regenerar solo ese punto (`--modulo=` + borrar su mp3), no el lote.
+- `elevenlabs-api-voz.md` (raíz del repo) es la guía de la API; este bloque es el estado del
+  proyecto. El doc decía «1 crédito/char»: medido en esta cuenta, son **0,38**.
+
+### Rollback
+
+```bash
+cd /www/wwwroot/cloud.mediaserver.com.co/Tcloud_v2
+git revert <commit>                      # sin migración: config + JS + partial + generador
+rm -rf app/public/audio/guia-plataforma  # opcional: sin mp3 la guía ya se comportaba como antes
+php artisan config:cache
+systemctl reload php84-php-fpm
+```
+
+No hay estado persistente que limpiar (el mp3 es archivo estático y el ritmo es configuración).
+Freno **sin deploy**: borra `app/public/audio/guia-plataforma/` — `audioDelPaso()` devuelve
+`null`, desaparece el bloque de narración y la guía vuelve a ser texto + capturas con avance
+manual, exactamente el estado de la ronda anterior.
+
 <!-- ODD:BEGIN -->
 ## Organic Driven Development (ODD)
 

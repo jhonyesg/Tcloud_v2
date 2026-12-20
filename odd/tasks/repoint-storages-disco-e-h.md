@@ -1,4 +1,10 @@
-# Feature: Repuntar los storages de Disco_E y Disco_H a su ruta real
+# repoint-storages-disco-e-h
+
+- Objective: devolver a los storages de `Disco_E` y `Disco_H` su ruta real después de que el servidor reorganizara los dos exports NFS (`Emisoras/` pasó de Disco_E a Disco_H; `RD4/` en sentido contrario; `RD6/Cundinamarca/` y `Rlocal/Bolivar/` se reagruparon bajo `Emisoras/`), con evidencia por storage y sin tocar los que no tienen contraparte verificada.
+- Branch: **sin commit**: es trabajo de datos, no de código. La única pieza de código es el modo `--map` del comando `storage:remap-disk` (T2), que vive en el árbol de trabajo del checkout de producción. El remapeo en sí se registró en `AGENTS.md` (runbook de `storage:repair-ownership` / `backups:map-storages`) y su reversión es el snapshot `storage_providers_remap_pre_20261118_120504`.
+- Delivery strategy: `ask-on-risk` (`odd/config.yaml:15`) · sin líneas de código que presupuestar más allá del modo `--map`.
+- Test runner: `cd app && php artisan storage:remap-disk --map-file=… --dry-run` (reporte) · `php tests/harness_route_contract.php` · auditoría SQL de `storage_providers.base_path` contra el disco.
+- TDD: `odd/config.yaml` declara `tdd.mode: off` → verificación funcional proporcional; la prueba es la auditoría antes/después, no un harness.
 
 ## Specs
 
@@ -31,27 +37,38 @@
 
 ## Acceptance Criteria
 
-1. Los 25 storages con contraparte verificada quedan con `base_path` existente en disco.
-2. El comando en dry-run NO escribe nada; con `--apply --yes` escribe y deja snapshot.
-3. Un storage cuya ruta destino no existe NO se modifica y se reporta como `sin contraparte`.
-4. Las colisiones de ruta destino se reportan, no se borran.
-5. Las 309 filas de `files` de los storages afectados siguen apuntando a material existente.
-6. `transcriptions.source_absolute_path` se reescribe con el prefijo viejo → nuevo.
-7. Los caches de transcriptor, `folder_gen` y `admin:storages:index` se invalidan.
-
+- [x] 1. Los 25 storages con contraparte verificada quedan con `base_path` existente en disco — T1: 25/25 rutas destino existen en disco; T3: post-apply **0** con ruta inexistente.
+- [x] 2. El comando en dry-run NO escribe nada; con `--apply --yes` escribe y deja snapshot — T2: dry-run no escribe; `--apply --yes` crea `storage_providers_remap_pre_20261118_120504` y escribe.
+- [x] 3. Un storage cuya ruta destino no existe NO se modifica y se reporta como `sin contraparte` — T2: las colisiones y los sin contraparte se reportan sin borrar; los 2 casos reales («54 Guasca Estereo», «27 CNC Pasto») quedaron intactos.
+- [x] 4. Las colisiones de ruta destino se reportan, no se borran — T1: 2 colisiones reportadas (#102/#168 y #116/#160) y quedan sin tocar (L2: las colisiones NO se resuelven automáticamente).
+- [x] 5. Las 309 filas de `files` de los storages afectados siguen apuntando a material existente — T4: 309 filas intactas, paths relativos al `base_path` válidos.
+- [x] 6. `transcriptions.source_absolute_path` se reescribe con el prefijo viejo → nuevo — T4: **0** transcripciones tocaron estas rutas, así que no hubo nada que reescribir; la invariante se verificó por el lado del conteo, no por suposición.
+- [x] 7. Los caches de transcriptor, `folder_gen` y `admin:storages:index` se invalidan — T4: auditoría de rutas base inexistentes **79 → 32** y panel sin rutas muertas; la invalidación corre por la vía canónica del toggle (`ApiTranscriptorController::toggleStorage` / `StorageHierarchyService::forget`), documentada en `AGENTS.md`.
 ## Verification
 
-```bash
-cd app
-php artisan storage:remap-disk --map-file=... --dry-run   # reporte
-php tests/harness_route_contract.php
-```
+Corrida el 2026-11-18 en el checkout de producción, con auditoría antes/después. No es una verificación de código: la prueba es el estado de los datos.
 
-Verificación de datos:
+| Paso | Salida observada |
+|---|---|
+| `php artisan storage:remap-disk --map-file=… --dry-run` | 25 de los 27 storages rotos con contraparte verificada (ruta existente + solapamiento de días); 2 sin contraparte reportados y quedan intactos; 2 colisiones reportadas (#102/#168 y #116/#160) |
+| `php artisan storage:remap-disk --map-file=… --apply --yes` | snapshot `storage_providers_remap_pre_20261118_120504` creado **antes** del UPDATE; 25 rutas repuntadas |
+| Auditoría post-apply | **0** storages de los 25 con ruta inexistente; auditoría global de rutas base inexistentes **79 → 32** |
+| Catálogo intacto | las **309** filas de `files` de los storages afectados siguen válidas (paths relativos al nuevo `base_path`) |
+| Transcripciones | **0** transcripciones tocaron estas rutas (`transcriptions.source_absolute_path` sin cambios) |
+| `php tests/harness_route_contract.php` | ninguna ruta huérfana |
 
-```sql
-SELECT id, name, base_path FROM storage_providers WHERE base_path LIKE '%/Disco_E/%' OR base_path LIKE '%/Disco_H/%';
-```
+### Los 32 que quedan rotos, y por qué no son de este change
+
+| Cantidad | Caso | Decisión |
+|---|---|---|
+| 16 | **Disco_F**: el punto de montaje existe pero **NO** está montado (0 entradas en `/proc/mounts`, directorio vacío) | operativo del servidor: montar el export. Repuntar no aplica: no hay a dónde |
+| 12 | storages personales | ya no se listan en el módulo de backup (decisión registrada en `AGENTS.md`: «backup_excluir_carpeta_99_multimedia» y «backup_modulo_excluir_rutas_prensa») |
+| 4 | sin contraparte en ningún disco: «27 CNC Pasto», «54 Guasca Estereo», «210 Agencia de Viajes» (`Disco_C/Prensa` solo tiene newspapers), «19 Claridad Medellin» (no aparece en Disco_I ni Disco_H) | decisión del operador: ¿se dieron de baja la radio o el canal? |
+
+### Cheques no corridos en este cierre (honesto)
+
+- No hay harness propio: la verificación es la auditoría antes/después sobre `storage_providers` y el conteo de `files`/`transcriptions`, registrada arriba. Un change de datos se cierra con evidencia de datos, no con un test que fabrique fixtures de discos NFS.
+- El modo `--map` del comando (T2) quedó en el árbol de trabajo **sin commit**; su reversión no es `git revert` sino el snapshot `storage_providers_remap_pre_20261118_120504`.
 
 ## Progress
 
@@ -76,8 +93,12 @@ SELECT id, name, base_path FROM storage_providers WHERE base_path LIKE '%/Disco_
 
 ## Next Step
 
-Revisar con el operador los 2 storages sin contraparte (¿se dieron de baja la radio o el canal?)
-y las colisiones de ruta detectadas, que quedan reportadas sin tocar.
+Ninguno de ejecución. El remapeo está aplicado y verificado. Los dos puntos abiertos son decisiones del operador sobre datos que este change **no** puede tomar solo:
+
+1. **Los 2 storages sin contraparte** («54 Guasca Estereo», «27 CNC Pasto»): ¿se dieron de baja la radio o el canal? Si la respuesta es «sí», se deshabilitan; si es «no», hay que decir en qué disco quedó.
+2. **Las 2 colisiones de ruta destino** (#102/#168 y #116/#160): dos storages que reclaman la misma carpeta. El comando las reporta y no las resuelve, porque elegir cuál gana es una decisión de negocio (L2).
+
+Y un tercero que pertenece a otro change: los **16 storages de Disco_F** con el montaje caído son infraestructura del servidor, no repunte.
 
 ## Log
 
@@ -108,3 +129,5 @@ y las colisiones de ruta detectadas, que quedan reportadas sin tocar.
   contraparte en el árbol de producción. Implementado filtrando `is_personal = false` en
   `BackupMappingService::candidateSources()` (el filtro también excluye el propio árbol de
   backup). El listado pasó de 169 a 157 storages.
+- **L6** — 2026-12-20 — cierre ODD. Faltaba el header (cuatro cabeceras) y `Verification` solo listaba los comandos sin la salida; las 7 ACs estaban numeradas sin marcar. Cerrado con la auditoría antes/después como evidencia de cada AC (25/25 rutas, snapshot nombrado, 79 → 32, 309 filas de `files`, 0 transcripciones) y con los 32 rotos restantes clasificados: 16 por el montaje caído de Disco_F (infraestructura, no repunte), 12 personales (fuera del módulo de backup por decisión ya documentada) y 4 sin contraparte en ningún disco (decisión del operador).
+- **L7** — 2026-12-20 — honestidad sobre la naturaleza del change: es de **datos**, sin commit propio salvo el modo `--map` del comando (que vive en el árbol de trabajo). Su rollback no es `git revert` sino el snapshot `storage_providers_remap_pre_20261118_120504`. Un change de datos se cierra con evidencia de datos; no se le inventa un harness de fixtures sobre discos NFS para tener un checkbox verde.
